@@ -1,6 +1,17 @@
 import { createContext, useContext, useState, useEffect } from 'react';
-import { getCurrentUser, loginUser, logoutUser, hasRole, DEMO_USERS, ROLES } from '../services/auth/authService';
+import {
+  getCurrentUser,
+  loginUser,
+  logoutUser,
+  hasRole,
+  canSwitchRole,
+  validateRoleSwitch,
+  getPermittedTargetRoles,
+  DEMO_USERS,
+  ROLES,
+} from '../services/auth/authService';
 import { recordAuditLog } from '../services/audit/auditService';
+import toast from 'react-hot-toast';
 
 const AuthContext = createContext(null);
 
@@ -41,11 +52,34 @@ export function AuthProvider({ children }) {
   };
 
   const switchRole = (newRole) => {
-    if (!user) return;
-    const updated = { ...user, role: newRole };
+    if (!user) return false;
+    const validation = validateRoleSwitch(user, newRole);
+    if (!validation.allowed) {
+      console.warn(`[NetQ RBAC Guard] Role switch rejected: ${validation.reason}`);
+      toast.error(validation.reason);
+      return false;
+    }
+    const updated = {
+      ...user,
+      role: newRole,
+      designation:
+        newRole === ROLES.ADMIN
+          ? 'System Administrator'
+          : newRole === ROLES.SUPERVISOR
+          ? 'Senior Enforcement Officer'
+          : 'Legal Metrology Inspector',
+      organization:
+        newRole === ROLES.ADMIN
+          ? 'National Informatics & Compliance Hub'
+          : newRole === ROLES.SUPERVISOR
+          ? 'Legal Metrology Enforcement Division'
+          : 'Legal Metrology Inspection Division',
+    };
     setUser(updated);
     localStorage.setItem('netq_auth_user_v4', JSON.stringify(updated));
-    recordAuditLog('ROLE_SWITCHED', 'USER', user.uid, { newRole }, updated);
+    recordAuditLog('ROLE_SWITCHED', 'USER', user.uid, { previousRole: user.role, newRole }, updated);
+    toast.success(`Active authority role switched to ${newRole}`);
+    return true;
   };
 
   const logout = () => {
@@ -68,6 +102,8 @@ export function AuthProvider({ children }) {
         logout,
         switchRole,
         checkRole,
+        canSwitchRole: () => canSwitchRole(user),
+        getPermittedTargetRoles: () => getPermittedTargetRoles(user),
         demoUsers: DEMO_USERS,
         ROLES,
       }}

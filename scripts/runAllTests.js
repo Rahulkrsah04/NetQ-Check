@@ -29,6 +29,10 @@ import { runPhase4TestSuite } from '../src/services/__tests__/phase4.test.js';
 import { runPhase5TestSuite } from '../src/services/__tests__/phase5.test.js';
 import { runRealOcrTestSuite } from '../src/services/__tests__/realOcr.test.js';
 import { runStabilizationTestSuite } from '../src/services/__tests__/stabilization.test.js';
+import { runPhase7aTestSuite } from '../src/services/__tests__/phase7a.test.js';
+import { runPhase7b1aTestSuite } from '../src/services/__tests__/phase7b1a.test.js';
+import { runPhase7b1bTestSuite } from '../src/services/__tests__/phase7b1b.test.js';
+import { runPhase7B2Tests } from '../src/services/__tests__/phase7b2.test.js';
 
 async function main() {
   console.log('============================================================');
@@ -116,6 +120,70 @@ async function main() {
   } catch (err) {
     console.error('Error running Stabilization tests:', err);
     suiteResults.push({ name: 'Phase 6: Session Persistence', passed: 0, failed: 1, total: 1, error: err.message });
+    totalFailed++;
+    totalTests++;
+  }
+
+  // Suite 6: Phase 7A Security & Stability Hardening
+  try {
+    const res6 = await runPhase7aTestSuite();
+    const p6 = res6?.passed ?? 0;
+    const f6 = res6?.failed ?? 0;
+    totalTests += (p6 + f6);
+    totalPassed += p6;
+    totalFailed += f6;
+    suiteResults.push({ name: 'Phase 7A: Security & Stability', passed: p6, failed: f6, total: p6 + f6 });
+  } catch (err) {
+    console.error('Error running Phase 7A tests:', err);
+    suiteResults.push({ name: 'Phase 7A: Security & Stability', passed: 0, failed: 1, total: 1, error: err.message });
+    totalFailed++;
+    totalTests++;
+  }
+
+  // Suite 7: Phase 7B.1A Performance Quick Wins
+  try {
+    const res7 = await runPhase7b1aTestSuite();
+    const p7 = res7?.passed ?? 0;
+    const f7 = res7?.failed ?? 0;
+    totalTests += (p7 + f7);
+    totalPassed += p7;
+    totalFailed += f7;
+    suiteResults.push({ name: 'Phase 7B.1A: Quick Wins', passed: p7, failed: f7, total: p7 + f7 });
+  } catch (err) {
+    console.error('Error running Phase 7B.1A tests:', err);
+    suiteResults.push({ name: 'Phase 7B.1A: Quick Wins', passed: 0, failed: 1, total: 1, error: err.message });
+    totalFailed++;
+    totalTests++;
+  }
+
+  // Suite 8: Phase 7B.1B Route-Level Code Splitting
+  try {
+    const res8 = await runPhase7b1bTestSuite();
+    const p8 = res8?.passed ?? 0;
+    const f8 = res8?.failed ?? 0;
+    totalTests += (p8 + f8);
+    totalPassed += p8;
+    totalFailed += f8;
+    suiteResults.push({ name: 'Phase 7B.1B: Route Splitting', passed: p8, failed: f8, total: p8 + f8 });
+  } catch (err) {
+    console.error('Error running Phase 7B.1B tests:', err);
+    suiteResults.push({ name: 'Phase 7B.1B: Route Splitting', passed: 0, failed: 1, total: 1, error: err.message });
+    totalFailed++;
+    totalTests++;
+  }
+
+  // Suite 9: Phase 7B.2 Vendor Chunk Deferral
+  try {
+    const res9 = await runPhase7B2Tests();
+    const p9 = res9?.passed ?? 0;
+    const f9 = res9?.failed ?? 0;
+    totalTests += (p9 + f9);
+    totalPassed += p9;
+    totalFailed += f9;
+    suiteResults.push({ name: 'Phase 7B.2: Vendor Deferral', passed: p9, failed: f9, total: p9 + f9 });
+  } catch (err) {
+    console.error('Error running Phase 7B.2 tests:', err);
+    suiteResults.push({ name: 'Phase 7B.2: Vendor Deferral', passed: 0, failed: 1, total: 1, error: err.message });
     totalFailed++;
     totalTests++;
   }

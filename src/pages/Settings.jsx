@@ -6,7 +6,7 @@ import { useAuth } from '../contexts/AuthContext';
 import toast from 'react-hot-toast';
 
 export default function Settings() {
-  const { user, switchRole, checkRole, ROLES } = useAuth();
+  const { user, switchRole, checkRole, canSwitchRole, getPermittedTargetRoles, ROLES } = useAuth();
   const [ocrProvider, setOcrProvider] = useState('mock');
   const [notifications, setNotifications] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -59,25 +59,68 @@ export default function Settings() {
             </div>
           </div>
 
-          {/* Quick Role Switcher for Testing */}
-          <div className="mt-4 p-3 bg-slate-50 rounded-xl border border-slate-200 flex items-center justify-between flex-wrap gap-2">
-            <div>
-              <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                <UserCheck className="w-4 h-4 text-teal-700" />
-                Demo Role Switcher
+          {/* Role Authority Management with Strict RBAC Controls */}
+          <div className="mt-4 p-4 bg-slate-50 rounded-xl border border-slate-200">
+            <div className="flex items-center justify-between flex-wrap gap-3">
+              <div>
+                <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                  <UserCheck className="w-4 h-4 text-teal-700" />
+                  <span>Authority Designation:</span>
+                  <span className="px-2 py-0.5 bg-teal-100 text-teal-800 font-extrabold rounded text-[11px]">
+                    {user?.role || ROLES.INSPECTOR}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500 mt-1 max-w-md">
+                  {canSwitchRole()
+                    ? 'Administrative privilege delegation & role test switcher (explicit confirmation required).'
+                    : 'Field Inspectors have fixed statutory authority. Privilege elevation is restricted; please sign in with Supervisor or Admin credentials.'}
+                </p>
               </div>
-              <div className="text-[11px] text-slate-500">Switch active session role to test RBAC capabilities</div>
+
+              {canSwitchRole() ? (
+                <div className="flex items-center gap-2">
+                  <label htmlFor="settings-role-select" className="text-[11px] font-semibold text-slate-600">
+                    Delegated Role:
+                  </label>
+                  <select
+                    id="settings-role-select"
+                    value={user?.role || ROLES.ADMIN}
+                    onChange={(e) => {
+                      const targetRole = e.target.value;
+                      if (targetRole !== user?.role) {
+                        const confirmed = window.confirm(
+                          `Confirm Role Delegation:\n\nAre you sure you want to switch your active session authority from ${user?.role} to ${targetRole}?\n\nIf you delegate to INSPECTOR, supervisory and audit privileges will be locked.`
+                        );
+                        if (confirmed) {
+                          switchRole(targetRole);
+                        }
+                      }
+                    }}
+                    className="form-input text-xs font-semibold text-teal-800 bg-white py-1.5 px-3 w-44 rounded-lg border-teal-300 shadow-2xs"
+                  >
+                    {getPermittedTargetRoles().map((role) => (
+                      <option key={role} value={role}>
+                        {role === ROLES.ADMIN
+                          ? 'ADMIN (Full Access)'
+                          : role === ROLES.SUPERVISOR
+                          ? 'SUPERVISOR (Enforcement)'
+                          : 'INSPECTOR (Delegated)'}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              ) : (
+                <div className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-200/80 text-slate-700 rounded-lg text-xs font-semibold select-none">
+                  <Shield className="w-3.5 h-3.5 text-slate-500" />
+                  <span>Privilege Elevation Locked</span>
+                </div>
+              )}
             </div>
 
-            <select
-              value={user?.role || ROLES.INSPECTOR}
-              onChange={(e) => switchRole(e.target.value)}
-              className="form-input text-xs font-semibold text-teal-800 bg-white py-1 px-3 w-40"
-            >
-              <option value={ROLES.INSPECTOR}>INSPECTOR</option>
-              <option value={ROLES.SUPERVISOR}>SUPERVISOR</option>
-              <option value={ROLES.ADMIN}>ADMIN</option>
-            </select>
+            {/* Regulatory prototype boundary notice */}
+            <div className="mt-3 pt-2.5 border-t border-slate-200/80 text-[10px] text-slate-400 leading-normal">
+              Notice: Prototype role-based access control enforces client routing boundaries. In production deployment, all statutory permissions and records are verified by authoritative backend services.
+            </div>
           </div>
         </div>
 

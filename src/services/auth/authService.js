@@ -103,3 +103,71 @@ export function hasRole(user, requiredRoles) {
   }
   return user.role === requiredRoles;
 }
+
+/**
+ * Returns permitted role transition targets based on current authority level:
+ * - INSPECTOR -> INSPECTOR only
+ * - SUPERVISOR -> INSPECTOR or SUPERVISOR
+ * - ADMIN -> INSPECTOR, SUPERVISOR, or ADMIN
+ * @param {Object} currentUser
+ * @returns {Array<string>}
+ */
+export function getPermittedTargetRoles(currentUser) {
+  if (!currentUser || !currentUser.role) return [];
+  switch (currentUser.role) {
+    case ROLES.ADMIN:
+      return [ROLES.ADMIN, ROLES.SUPERVISOR, ROLES.INSPECTOR];
+    case ROLES.SUPERVISOR:
+      return [ROLES.SUPERVISOR, ROLES.INSPECTOR];
+    case ROLES.INSPECTOR:
+      return [ROLES.INSPECTOR];
+    default:
+      return [];
+  }
+}
+
+/**
+ * Checks whether current user is permitted to switch roles dynamically in Settings.
+ * Only ADMIN (delegating to SUPERVISOR/INSPECTOR) and SUPERVISOR (delegating to INSPECTOR)
+ * are permitted. Ordinary field INSPECTORs cannot self-elevate.
+ * Note: Client-side RBAC protects application UI navigation. Authoritative production security
+ * strictly requires backend session token and server-side authorization checks.
+ */
+export function canSwitchRole(user) {
+  if (!user || !user.role) return false;
+  return user.role === ROLES.ADMIN || user.role === ROLES.SUPERVISOR;
+}
+
+/**
+ * Validates role switch authorization according to strict demo policy:
+ * - INSPECTOR -> INSPECTOR only
+ * - SUPERVISOR -> INSPECTOR or SUPERVISOR (cannot elevate to ADMIN)
+ * - ADMIN -> INSPECTOR, SUPERVISOR, or ADMIN
+ * Returns { allowed: boolean, reason?: string }
+ */
+export function validateRoleSwitch(currentUser, targetRole) {
+  if (!currentUser || !currentUser.role) {
+    return { allowed: false, reason: 'No active authenticated session.' };
+  }
+  if (!Object.values(ROLES).includes(targetRole)) {
+    return { allowed: false, reason: `Invalid target role: ${targetRole}` };
+  }
+
+  // 1. INSPECTOR cannot elevate to SUPERVISOR or ADMIN
+  if (currentUser.role === ROLES.INSPECTOR && targetRole !== ROLES.INSPECTOR) {
+    return { allowed: false, reason: 'Unauthorized: Field inspectors cannot elevate session privileges.' };
+  }
+
+  // 2. SUPERVISOR cannot elevate to ADMIN
+  if (currentUser.role === ROLES.SUPERVISOR && targetRole === ROLES.ADMIN) {
+    return { allowed: false, reason: 'Unauthorized: Supervisors cannot elevate to administrative status.' };
+  }
+
+  // 3. Verify against permitted target roles
+  const permitted = getPermittedTargetRoles(currentUser);
+  if (!permitted.includes(targetRole)) {
+    return { allowed: false, reason: `Unauthorized role transition from ${currentUser.role} to ${targetRole}.` };
+  }
+
+  return { allowed: true };
+}

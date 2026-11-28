@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Camera, Upload, Info, AlertCircle, CheckCircle, Edit3, PlayCircle, ArrowRight, Layers, Sparkles, PackageCheck, PlusCircle, Trash2, QrCode, ShieldAlert, AlertTriangle } from 'lucide-react';
 import { UploadBox, CaptureBox } from '../components/ui/UploadBox';
@@ -79,8 +79,48 @@ export default function ScanProduct() {
   const { user } = useAuth();
   const navigate = useNavigate();
 
+  // Track all created blob URLs to ensure clean lifecycle revocation and prevent browser memory leaks
+  const createdBlobUrlsRef = useRef(new Set());
+
+  const createTrackedBlobUrl = useCallback((blobOrFile) => {
+    if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
+      return '';
+    }
+    const url = URL.createObjectURL(blobOrFile);
+    createdBlobUrlsRef.current.add(url);
+    return url;
+  }, []);
+
+  const revokeTrackedBlobUrl = useCallback((url) => {
+    if (!url || typeof url !== 'string' || !url.startsWith('blob:')) return;
+    if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      try {
+        URL.revokeObjectURL(url);
+      } catch (_) {}
+    }
+    createdBlobUrlsRef.current.delete(url);
+  }, []);
+
+  const revokeAllTrackedBlobUrls = useCallback(() => {
+    if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+      createdBlobUrlsRef.current.forEach(url => {
+        try {
+          URL.revokeObjectURL(url);
+        } catch (_) {}
+      });
+    }
+    createdBlobUrlsRef.current.clear();
+  }, []);
+
+  // Cleanup remaining object URLs on component unmount
+  useEffect(() => {
+    return () => {
+      revokeAllTrackedBlobUrls();
+    };
+  }, [revokeAllTrackedBlobUrls]);
+
   const handleAddImage = useCallback(async (file, imageType = nextImageType, isDemoPreset = false) => {
-    const preview = URL.createObjectURL(file);
+    const preview = createTrackedBlobUrl(file);
     const quality = await analyzeImageQuality(file);
     const previewDataUrl = await createSerializableImageThumbnail(file, 600, 0.75);
 
@@ -139,7 +179,7 @@ export default function ScanProduct() {
   }, [labelImages, fusionResult, editedData, selectedCategory, combinedRawText, qualityWarnings, barcodeResults]);
 
   const handleInstantScanFromCamera = async (file, imageType) => {
-    const preview = URL.createObjectURL(file);
+    const preview = createTrackedBlobUrl(file);
     const quality = await analyzeImageQuality(file);
     const previewDataUrl = await createSerializableImageThumbnail(file, 600, 0.75);
 
@@ -166,6 +206,7 @@ export default function ScanProduct() {
   };
 
   const handleSelectPreset = (sample) => {
+    revokeAllTrackedBlobUrls();
     const dummyFile = new File(['sample content'], sample.file, { type: 'image/png' });
     if (sample.category) {
       setSelectedCategory(sample.category);
@@ -182,6 +223,10 @@ export default function ScanProduct() {
   };
 
   const handleRemoveImage = (idOrIdx) => {
+    const target = labelImages.find((img, idx) => img.imageId === idOrIdx || idx === idOrIdx);
+    if (target?.preview) {
+      revokeTrackedBlobUrl(target.preview);
+    }
     setLabelImages(prev => prev.filter((img, idx) => img.imageId !== idOrIdx && idx !== idOrIdx));
     toast.success('Label image removed');
   };
@@ -195,8 +240,11 @@ export default function ScanProduct() {
     try {
       const rotated = await rotateImageFile(target.file, 90);
       if (!rotated) return;
-      if (target.preview && target.preview.startsWith('blob:')) {
-        try { URL.revokeObjectURL(target.preview); } catch (_) {}
+      if (rotated.preview && rotated.preview.startsWith('blob:')) {
+        createdBlobUrlsRef.current.add(rotated.preview);
+      }
+      if (target.preview) {
+        revokeTrackedBlobUrl(target.preview);
       }
       setLabelImages(prev =>
         prev.map((item, idx) =>
@@ -212,6 +260,7 @@ export default function ScanProduct() {
   };
 
   const handleClear = () => {
+    revokeAllTrackedBlobUrls();
     clearActiveScanSession();
     setLabelImages([]);
     setEditedData({});
@@ -247,18 +296,30 @@ export default function ScanProduct() {
       const multiScanData = [];
       const rawTextSegments = [];
 
-      // Run visual analysis progress stepper
-      for (let i = 0; i < PROCESS_STEPS.length; i++) {
-        setAnalysisProgress({ stepIndex: i, stepName: PROCESS_STEPS[i] });
-        await new Promise(r => setTimeout(r, 150));
-      }
+      // Real visual inspection analysis progress
+      setAnalysisProgress({ stepIndex: 0, stepName: PROCESS_STEPS[0] });
+
+      // Step 1: Image Quality Analysis
+      setAnalysisProgress({ stepIndex: 1, stepName: PROCESS_STEPS[1] });
 
       // Process each image through Orientation-Aware Multi-Variant Preprocessing, OCR, Barcode & Quality
       for (const img of imagesToProcess) {
+        // Step 2: Image Preprocessing
+        setAnalysisProgress({ stepIndex: 2, stepName: PROCESS_STEPS[2] });
+
         const imgMeta = {
           imageId: img.imageId,
           imageType: img.imageType,
           fileName: img.fileName,
+          onStage: (stageName) => {
+            if (stageName === 'preprocessing') {
+              setAnalysisProgress({ stepIndex: 2, stepName: PROCESS_STEPS[2] });
+            } else if (stageName === 'ocr_extraction') {
+              setAnalysisProgress({ stepIndex: 3, stepName: PROCESS_STEPS[3] });
+            } else if (stageName === 'declaration_detection') {
+              setAnalysisProgress({ stepIndex: 4, stepName: PROCESS_STEPS[4] });
+            }
+          },
         };
 
         const isBlurry = img.quality?.metrics?.blurScore < 70 ||
@@ -302,7 +363,8 @@ export default function ScanProduct() {
           rawTextSegments.push(`[${img.imageType} — ${img.fileName}${rotNote}]\n${res.rawText.trim()}`);
         }
 
-        // 3. Barcode detection (genuine browser BarcodeDetector with demo fallback)
+        // Step 5: Barcode / QR Detection
+        setAnalysisProgress({ stepIndex: 5, stepName: PROCESS_STEPS[5] });
         const bc = await detectBarcodes(img.file, img.imageId, { isDemoPreset: img.isDemoPreset });
         setBarcodeResults(prev => [...prev, bc]);
 
@@ -327,7 +389,8 @@ export default function ScanProduct() {
       const joinedRawText = rawTextSegments.join('\n\n');
       setCombinedRawText(joinedRawText);
 
-      // Data Fusion across images
+      // Step 6: Data Fusion across images
+      setAnalysisProgress({ stepIndex: 6, stepName: PROCESS_STEPS[6] });
       const fused = fuseMultiImageScan(multiScanData);
       setFusionResult(fused);
 
@@ -383,6 +446,8 @@ export default function ScanProduct() {
   };
 
   const handleRunCompliance = () => {
+    // Step 7: Compliance Assessment
+    setAnalysisProgress({ stepIndex: 7, stepName: PROCESS_STEPS[7] });
     const finalData = {};
     const fused = fusionResult?.unifiedData || ocrResult?.extractedData || {};
 

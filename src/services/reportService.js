@@ -1,10 +1,9 @@
 // ============================================================
 // NetQ Check — PDF Report Service (Phase 3)
-// Generates downloadable PDF compliance reports using jsPDF
+// Generates downloadable PDF compliance reports using jsPDF (deferred dynamic import)
 // ============================================================
 
-import jsPDF from 'jspdf';
-import { getStatusConfig } from './complianceEngine';
+import { getStatusConfig } from './complianceEngine.js';
 
 /**
  * Generate and download a PDF compliance screening report
@@ -12,6 +11,20 @@ import { getStatusConfig } from './complianceEngine';
  */
 export async function generatePDFReport(reportData) {
   const { scan, extractedData, complianceResults, summary, overallStatus, category, audit } = reportData;
+
+  // Dynamically load jsPDF on-demand to avoid bundling ~391 KB into initial page load
+  let jsPDF;
+  try {
+    const jsPDFModule = await import('jspdf');
+    jsPDF = typeof jsPDFModule.jsPDF === 'function'
+      ? jsPDFModule.jsPDF
+      : (typeof jsPDFModule.default === 'function'
+          ? jsPDFModule.default
+          : jsPDFModule.default?.jsPDF || jsPDFModule);
+  } catch (err) {
+    console.error('Failed to load PDF generation engine (jsPDF):', err);
+    throw new Error('Unable to initialize PDF generation service. Please check network connectivity and try again.');
+  }
 
   const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageW = pdf.internal.pageSize.getWidth();

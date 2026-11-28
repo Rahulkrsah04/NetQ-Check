@@ -296,6 +296,8 @@ class RealImageOCRService {
         try {
           const worker = await getSharedOcrWorker();
 
+          metaOverrides?.onStage?.('preprocessing');
+
           // 1. Browser Canvas multi-variant preprocessing + automatic orientation check
           const primaryVariants = await generateOcrVariants(imageFile, {
             rotationDegrees: 0,
@@ -304,6 +306,8 @@ class RealImageOCRService {
 
           if (primaryVariants.isGenerated && primaryVariants.variants.sharpenedColor) {
             let bestAngle = 0;
+            metaOverrides?.onStage?.('ocr_extraction');
+            metaOverrides?.onStageUpdate?.('ocr_active');
             let bestPrimary = await recognizeTarget(worker, primaryVariants.variants.sharpenedColor);
             let bestReadability = scoreOcrReadability(bestPrimary?.text, bestPrimary?.confidence);
             let bestDimensions = primaryVariants.dimensions;
@@ -352,6 +356,9 @@ class RealImageOCRService {
               if (maxRes) passes.push({ passName: 'localContrastMax', res: maxRes });
             }
 
+            metaOverrides?.onStage?.('declaration_detection');
+            metaOverrides?.onStageUpdate?.('ocr_done');
+
             const prelimParsed = passes.map((p) => ({
               passName: p.passName,
               extractedData: parseRealImageDeclarations(p.res?.text || '', {
@@ -361,6 +368,7 @@ class RealImageOCRService {
               }),
             }));
             const prelimMerged = mergePassExtractions(prelimParsed);
+            metaOverrides?.onStageUpdate?.('parsing_done');
 
             // Run inverted white-on-color/dark pass if key declarations missing or readability still modest
             const missingImportant =
@@ -386,6 +394,7 @@ class RealImageOCRService {
             }));
 
             let extractedData = mergePassExtractions(finalParsedPasses);
+            metaOverrides?.onStageUpdate?.('scoring_done');
 
             // Map any rotated bounding boxes back onto the original uploaded image orientation
             if (appliedRotation !== 0) {
@@ -563,32 +572,49 @@ export async function processImage(imageFile, onProgress, isDemoPreset = false, 
   };
 
   try {
+    // Step 0: Real input & format validation
     updateStep(0, 'active');
-    await sleep(200);
+    const isBlob = typeof Blob !== 'undefined' && imageFile instanceof Blob;
+    const isUrl = typeof imageFile === 'string' && (imageFile.startsWith('data:') || imageFile.startsWith('blob:') || imageFile.startsWith('http'));
+    if (!isBlob && !isUrl && !isDemoPreset) {
+      throw new Error('Invalid image file or format provided');
+    }
     updateStep(0, 'done');
 
+    // Step 1: OCR Text Extraction
     updateStep(1, 'active');
-    const result = await ocrService.extractText(imageFile, isDemoPreset, imageMeta);
+
+    const stageBridge = (stage) => {
+      if (stage === 'ocr_done') {
+        updateStep(1, 'done');
+        updateStep(2, 'active');
+      } else if (stage === 'parsing_done') {
+        updateStep(2, 'done');
+        updateStep(3, 'active');
+      } else if (stage === 'scoring_done') {
+        updateStep(3, 'done');
+        updateStep(4, 'active');
+      }
+    };
+
+    const enhancedMeta = {
+      ...(imageMeta || {}),
+      onStageUpdate: (stg) => {
+        stageBridge(stg);
+        if (imageMeta?.onStageUpdate) imageMeta.onStageUpdate(stg);
+      },
+    };
+
+    const result = await ocrService.extractText(imageFile, isDemoPreset, enhancedMeta);
+
+    // Complete all pipeline stages upon successful return
     updateStep(1, 'done');
-
-    updateStep(2, 'active');
-    await sleep(200);
     updateStep(2, 'done');
-
-    updateStep(3, 'active');
-    await sleep(150);
     updateStep(3, 'done');
-
-    updateStep(4, 'active');
-    await sleep(150);
     updateStep(4, 'done');
 
     return result;
   } catch (err) {
     throw new Error(`OCR Processing failed: ${err.message}`);
   }
-}
-
-function sleep(ms) {
-  return new Promise(resolve => setTimeout(resolve, ms));
 }

@@ -27,23 +27,38 @@ export default function LiveCameraScanner({
 
   const videoRef = useRef(null);
   const canvasRef = useRef(null);
+  const streamRef = useRef(null);
+  const isMountedRef = useRef(true);
+  const requestIdRef = useRef(0);
 
-  // Stop camera tracks helper
-  const stopTracks = useCallback(() => {
-    if (stream) {
-      stream.getTracks().forEach(track => {
-        try {
-          track.stop();
-        } catch (_) {}
-      });
-      setStream(null);
+  // Stop camera tracks helper using direct stream reference to avoid stale closures
+  const stopActiveStream = useCallback(() => {
+    if (streamRef.current) {
+      try {
+        streamRef.current.getTracks().forEach(track => {
+          try {
+            track.stop();
+          } catch (_) {}
+        });
+      } catch (_) {}
+      streamRef.current = null;
     }
-  }, [stream]);
+    if (videoRef.current) {
+      try {
+        videoRef.current.srcObject = null;
+      } catch (_) {}
+    }
+    setStream(null);
+  }, []);
+
+  // Backwards-compatible alias for existing handlers
+  const stopTracks = stopActiveStream;
 
   // Check if multiple camera devices exist
   useEffect(() => {
     if (navigator.mediaDevices?.enumerateDevices) {
       navigator.mediaDevices.enumerateDevices().then(devices => {
+        if (!isMountedRef.current) return;
         const videoInputs = devices.filter(d => d.kind === 'videoinput');
         if (videoInputs.length > 1) {
           setHasMultipleCameras(true);
@@ -52,15 +67,23 @@ export default function LiveCameraScanner({
     }
   }, []);
 
-  // Request camera access and start video stream
+  // Request camera access and start video stream with monotonic request sequence tracking
   const startCamera = useCallback(async (mode = facingMode) => {
-    stopTracks();
+    // 1. Immediately stop any previous or currently active stream
+    stopActiveStream();
+    if (!isMountedRef.current) return;
+
+    // 2. Increment request ID to invalidate any prior in-flight asynchronous requests
+    const currentRequestId = ++requestIdRef.current;
+
     setPermissionState('requesting');
     setErrorMessage('');
 
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setPermissionState('unsupported');
-      setErrorMessage('Your browser does not support direct camera access. Please use the Upload Images tab.');
+      if (isMountedRef.current && currentRequestId === requestIdRef.current) {
+        setPermissionState('unsupported');
+        setErrorMessage('Your browser does not support direct camera access. Please use the Upload Images tab.');
+      }
       return;
     }
 
@@ -75,6 +98,21 @@ export default function LiveCameraScanner({
       };
 
       const mediaStream = await navigator.mediaDevices.getUserMedia(constraints);
+
+      // If component unmounted OR a newer camera request started while this one was acquiring,
+      // terminate the newly acquired stream immediately to prevent hardware resource leaks and race conditions.
+      if (!isMountedRef.current || currentRequestId !== requestIdRef.current) {
+        try {
+          mediaStream.getTracks().forEach(track => {
+            try {
+              track.stop();
+            } catch (_) {}
+          });
+        } catch (_) {}
+        return;
+      }
+
+      streamRef.current = mediaStream;
       setStream(mediaStream);
       setPermissionState('granted');
 
@@ -83,6 +121,8 @@ export default function LiveCameraScanner({
         videoRef.current.play().catch(e => console.warn('Video play caught:', e));
       }
     } catch (err) {
+      // Discard error handling if component unmounted or request is stale
+      if (!isMountedRef.current || currentRequestId !== requestIdRef.current) return;
       console.error('Camera access error:', err);
       setPermissionState('denied');
       if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
@@ -95,13 +135,16 @@ export default function LiveCameraScanner({
         setErrorMessage(err.message || 'Unable to access camera.');
       }
     }
-  }, [facingMode, stopTracks]);
+  }, [facingMode, stopActiveStream]);
 
-  // Initialize camera on mount
+  // Initialize camera on mount and ensure clean termination on unmount
   useEffect(() => {
+    isMountedRef.current = true;
     startCamera(facingMode);
     return () => {
-      stopTracks();
+      isMountedRef.current = false;
+      requestIdRef.current++;
+      stopActiveStream();
     };
   }, []);
 
