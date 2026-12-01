@@ -23,8 +23,11 @@ FROM python:3.11-slim AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
+    OMP_THREAD_LIMIT=1 \
+    OPENBLAS_NUM_THREADS=1 \
     TESSERACT_CMD=/usr/bin/tesseract \
     NETQ_FRONTEND_DIST=/app/dist \
+    NETQ_ENABLE_DEMO_AUTH=true \
     PORT=5001
 
 RUN apt-get update \
@@ -52,6 +55,6 @@ EXPOSE 5001
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD python -c "import os, urllib.request; urllib.request.urlopen(f'http://127.0.0.1:{os.environ.get(\"PORT\", \"5001\")}/health', timeout=4).read()"
 
-# Single Gunicorn worker with 4 threads prevents SQLite WAL multi-process lock contention
-# on single-instance persistent disk deployments while serving concurrent requests.
-CMD ["sh", "-c", "exec gunicorn --workers 1 --threads 4 --timeout 120 --access-logfile - --error-logfile - --bind 0.0.0.0:${PORT:-5001} app:app"]
+# Single Gunicorn worker with 2 threads + OpenMP thread cap prevents SQLite WAL lock contention
+# and keeps OpenCV + Tesseract comfortably inside 512 MB container memory limits.
+CMD ["sh", "-c", "exec gunicorn --workers 1 --threads 2 --max-requests 250 --max-requests-jitter 25 --timeout 120 --access-logfile - --error-logfile - --bind 0.0.0.0:${PORT:-5001} app:app"]
