@@ -213,6 +213,25 @@ class TestPythonOcrEngine(unittest.TestCase):
         self.assertEqual(payload["image_metadata"]["orientation"]["appliedRotation"], 90)
         self.assertIn("200", payload["raw_text"])
 
+    def test_capi_fallback_and_structured_timing_metadata(self):
+        health = self.engine.get_health()
+        if not health["tesseract_installed"]:
+            self.skipTest("Tesseract binary not installed in this environment")
+
+        img = make_text_image(["MRP Rs. 95.00", "Net Quantity: 200 g"])
+        # 1. Verify fallback to pytesseract subprocess when C API returns None
+        with patch("ocr.engine.extract_words_and_lines_capi", return_value=None):
+            payload, status = self.engine.extract_from_bytes(img, "fallback.png", scan_id="SCAN-T11", image_id="IMG-T11")
+            self.assertEqual(status, 200)
+            self.assertTrue(payload["success"])
+            self.assertIn("95.00", payload["raw_text"])
+            timings = payload["image_metadata"].get("timings", {})
+            self.assertEqual(timings.get("ocrWorkerMode"), "pytesseract_subprocess")
+            self.assertGreater(timings.get("tesseractCalls", 0), 0)
+            self.assertIn("preprocessMs", timings)
+            self.assertIn("ocrExecTotalMs", timings)
+            self.assertIn("totalExtractMs", timings)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

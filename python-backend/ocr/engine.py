@@ -6,10 +6,13 @@ and returns structured text, confidence, word/line bounding boxes, and metadata.
 
 from __future__ import annotations
 
-import io
+import json
+import logging
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional
 
+import cv2
+import numpy as np
 import pytesseract
 from PIL import Image
 from pytesseract import Output
@@ -19,15 +22,36 @@ from image_processor import ImageValidationError, preprocess_label_image
 from .confidence import compute_ocr_confidence
 from .orientation import (
     EARLY_EXIT_READABILITY_SCORE,
-    detect_osd_orientation,
     remap_extracted_coordinates,
-    rotate_pil_cw,
     score_ocr_readability,
     should_accept_rotation,
 )
 from .response_schema import build_ocr_response
+from .tess_capi import extract_words_and_lines_capi, get_capi_version
 from .tesseract_config import SUPPORTED_LANGUAGES, TesseractConfig, resolve_tesseract_executable
 from .text_extractor import extract_words_and_lines
+
+
+logger = logging.getLogger("netq.ocr")
+_VERSION_CACHE: Dict[str, str] = {}
+
+
+def _reconstruct_raw_text(lines: List[Dict[str, Any]]) -> str:
+    """Reconstruct paragraph-aware text from extracted Tesseract lines without a second OCR pass."""
+    if not lines:
+        return ""
+    parts: List[str] = []
+    prev_bp: Optional[tuple[Any, Any]] = None
+    for ln in lines:
+        txt = (ln.get("text") or "").strip()
+        if not txt:
+            continue
+        bp = (ln.get("block_num"), ln.get("par_num"))
+        if prev_bp is not None and bp != prev_bp:
+            parts.append("")
+        parts.append(txt)
+        prev_bp = bp
+    return "\n".join(parts)
 
 
 class PythonOcrEngine:
@@ -54,7 +78,10 @@ class PythonOcrEngine:
             }
 
         try:
-            ver = str(pytesseract.get_tesseract_version())
+            ver = _VERSION_CACHE.get(exe)
+            if not ver:
+                ver = get_capi_version(exe) or str(pytesseract.get_tesseract_version())
+                _VERSION_CACHE[exe] = ver
             return {
                 "status": "ok",
                 "engine": "pytesseract",
@@ -82,10 +109,13 @@ class PythonOcrEngine:
         psm: Optional[int] = None,
         oem: int = 3,
         auto_orient: bool = True,
+        scan_id: str = "",
+        image_id: str = "",
     ) -> tuple[Dict[str, Any], int]:
         started = time.perf_counter()
         effective_psm = 11 if psm is None else psm
 
+        t_cfg0 = time.perf_counter()
         try:
             config = TesseractConfig(language=language, psm=effective_psm, oem=oem)
             cli_config = config.to_cli_config()
@@ -102,6 +132,7 @@ class PythonOcrEngine:
             )
 
         exe = self._configure_executable()
+        tesseract_init_ms = round((time.perf_counter() - t_cfg0) * 1000.0, 2)
         if not exe:
             elapsed = (time.perf_counter() - started) * 1000.0
             return (
@@ -115,7 +146,7 @@ class PythonOcrEngine:
             )
 
         try:
-            prep_result = preprocess_label_image(image_bytes, filename=filename)
+            prep_result = preprocess_label_image(image_bytes, filename=filename, encode_png=False)
         except ImageValidationError as exc:
             elapsed = (time.perf_counter() - started) * 1000.0
             return (
@@ -139,85 +170,97 @@ class PythonOcrEngine:
                 500,
             )
 
-        try:
-            with Image.open(io.BytesIO(prep_result.png_bytes)) as base_img:
-                applied_rotation = 0
-                orientation_method = "disabled"
-                osd_info: Dict[str, Any] = {
-                    "attempted": False,
-                    "reliable": False,
-                    "rotate": None,
-                    "confidence": 0.0,
-                    "error": None,
-                }
-                zero_score = 0.0
-                best_score = 0.0
+        osd_ms = 0.0
+        ocr_pass0_ms = 0.0
+        ocr_rot_passes_ms = 0.0
+        ocr_raw_string_ms = 0.0
+        bbox_remap_ms = 0.0
+        pil_open_ms = 0.0
+        ocr_passes = 0
+        subprocess_calls = 0
+        worker_mode = "capi_persistent"
 
-                def _run_data(pil_candidate: Image.Image) -> tuple[list[Dict[str, Any]], list[Dict[str, Any]], float]:
-                    cw, ch = pil_candidate.size
-                    dd = pytesseract.image_to_data(
-                        pil_candidate,
-                        lang=config.language,
-                        config=cli_config,
-                        output_type=Output.DICT,
-                    )
-                    c_words, c_lines = extract_words_and_lines(dd, cw, ch)
+        try:
+            base_gray = prep_result.gray_image
+            if base_gray is None:
+                arr = np.frombuffer(prep_result.png_bytes, dtype=np.uint8)
+                base_gray = cv2.imdecode(arr, cv2.IMREAD_GRAYSCALE)
+
+            applied_rotation = 0
+            orientation_method = "disabled"
+            zero_score = 0.0
+            best_score = 0.0
+
+            def _run_data_gray(gray_candidate: np.ndarray) -> tuple[list[Dict[str, Any]], list[Dict[str, Any]], float]:
+                nonlocal ocr_passes, subprocess_calls, worker_mode
+                ocr_passes += 1
+                capi_res = extract_words_and_lines_capi(
+                    gray_candidate,
+                    tesseract_exe=exe,
+                    language=config.language,
+                    oem=config.oem,
+                    psm=config.psm,
+                )
+                if capi_res is not None:
+                    c_words, c_lines = capi_res
                     return c_words, c_lines, score_ocr_readability(c_words)
 
-                if auto_orient:
-                    osd_info = detect_osd_orientation(base_img)
-                    if osd_info["reliable"] and osd_info["rotate"] is not None:
-                        applied_rotation = int(osd_info["rotate"]) % 360
-                        orientation_method = "osd"
-                        winning_img = rotate_pil_cw(base_img, applied_rotation)
-                        words, lines, best_score = _run_data(winning_img)
-                        zero_score = best_score if applied_rotation == 0 else 0.0
-                    else:
-                        words_0, lines_0, zero_score = _run_data(base_img)
-                        words, lines, best_score = words_0, lines_0, zero_score
-                        winning_img = base_img
-                        orientation_method = "readability_0deg"
-
-                        if zero_score < EARLY_EXIT_READABILITY_SCORE:
-                            best_candidate_rot = 0
-                            best_candidate_words = words_0
-                            best_candidate_lines = lines_0
-                            best_candidate_score = zero_score
-                            best_candidate_img = base_img
-
-                            for rot in (90, 180, 270):
-                                cand_img = rotate_pil_cw(base_img, rot)
-                                c_words, c_lines, c_score = _run_data(cand_img)
-                                if c_score > best_candidate_score:
-                                    best_candidate_rot = rot
-                                    best_candidate_words = c_words
-                                    best_candidate_lines = c_lines
-                                    best_candidate_score = c_score
-                                    best_candidate_img = cand_img
-                                if best_candidate_score >= EARLY_EXIT_READABILITY_SCORE:
-                                    break
-
-                            if should_accept_rotation(zero_score, best_candidate_rot, best_candidate_score):
-                                applied_rotation = best_candidate_rot
-                                words = best_candidate_words
-                                lines = best_candidate_lines
-                                best_score = best_candidate_score
-                                winning_img = best_candidate_img
-                                orientation_method = "readability_fallback"
-                else:
-                    winning_img = base_img
-                    words, lines, best_score = _run_data(winning_img)
-                    zero_score = best_score
-
-                raw_text = pytesseract.image_to_string(
-                    winning_img,
+                worker_mode = "pytesseract_subprocess"
+                subprocess_calls += 1
+                ch, cw = gray_candidate.shape[:2]
+                pil_cand = Image.fromarray(gray_candidate)
+                dd = pytesseract.image_to_data(
+                    pil_cand,
                     lang=config.language,
                     config=cli_config,
-                ) or ""
-                if not raw_text.strip() and lines:
-                    raw_text = "\n".join(ln["text"] for ln in lines)
+                    output_type=Output.DICT,
+                )
+                c_words, c_lines = extract_words_and_lines(dd, cw, ch)
+                return c_words, c_lines, score_ocr_readability(c_words)
 
-                remap_extracted_coordinates(words, lines, applied_rotation)
+            t_p0 = time.perf_counter()
+            words_0, lines_0, zero_score = _run_data_gray(base_gray)
+            ocr_pass0_ms = round((time.perf_counter() - t_p0) * 1000.0, 2)
+            words, lines, best_score = words_0, lines_0, zero_score
+
+            if auto_orient:
+                orientation_method = "readability_0deg"
+                if zero_score < EARLY_EXIT_READABILITY_SCORE:
+                    t_rot0 = time.perf_counter()
+                    best_candidate_rot = 0
+                    best_candidate_words = words_0
+                    best_candidate_lines = lines_0
+                    best_candidate_score = zero_score
+
+                    rot_ops = (
+                        (90, cv2.ROTATE_90_CLOCKWISE),
+                        (180, cv2.ROTATE_180),
+                        (270, cv2.ROTATE_90_COUNTERCLOCKWISE),
+                    )
+                    for rot, cv_rot_code in rot_ops:
+                        cand_gray = cv2.rotate(base_gray, cv_rot_code)
+                        c_words, c_lines, c_score = _run_data_gray(cand_gray)
+                        if c_score > best_candidate_score:
+                            best_candidate_rot = rot
+                            best_candidate_words = c_words
+                            best_candidate_lines = c_lines
+                            best_candidate_score = c_score
+                        if best_candidate_score >= EARLY_EXIT_READABILITY_SCORE:
+                            break
+
+                    if should_accept_rotation(zero_score, best_candidate_rot, best_candidate_score):
+                        applied_rotation = best_candidate_rot
+                        words = best_candidate_words
+                        lines = best_candidate_lines
+                        best_score = best_candidate_score
+                        orientation_method = "readability_fallback"
+                    ocr_rot_passes_ms = round((time.perf_counter() - t_rot0) * 1000.0, 2)
+
+            raw_text = _reconstruct_raw_text(lines)
+
+            t_map0 = time.perf_counter()
+            remap_extracted_coordinates(words, lines, applied_rotation)
+            bbox_remap_ms = round((time.perf_counter() - t_map0) * 1000.0, 2)
         except pytesseract.TesseractNotFoundError:
             elapsed = (time.perf_counter() - started) * 1000.0
             return (
@@ -244,18 +287,56 @@ class PythonOcrEngine:
             )
 
         mean_conf = compute_ocr_confidence(words)
-        elapsed = (time.perf_counter() - started) * 1000.0
+        elapsed = round((time.perf_counter() - started) * 1000.0, 2)
+        ocr_exec_total_ms = round(ocr_pass0_ms + ocr_rot_passes_ms + ocr_raw_string_ms, 2)
+        timings = {
+            "tesseractInitMs": tesseract_init_ms,
+            "preprocessMs": prep_result.metadata.get("processingTimeMs", 0.0),
+            "preprocessBreakdown": prep_result.metadata.get("timings", {}),
+            "pilOpenMs": pil_open_ms,
+            "osdMs": osd_ms,
+            "ocrPass0Ms": ocr_pass0_ms,
+            "ocrRotationPassesMs": ocr_rot_passes_ms,
+            "ocrRawStringMs": ocr_raw_string_ms,
+            "ocrExecTotalMs": ocr_exec_total_ms,
+            "bboxRemapMs": bbox_remap_ms,
+            "totalExtractMs": elapsed,
+            "ocrPasses": ocr_passes,
+            "tesseractCalls": subprocess_calls,
+            "ocrWorkerMode": worker_mode,
+        }
+
+        logger.info(
+            "OCR_TIMING %s",
+            json.dumps(
+                {
+                    "scanId": scan_id or None,
+                    "imageId": image_id or None,
+                    "bytesIn": len(image_bytes),
+                    "dims": f"{prep_result.metadata.get('originalWidth')}x{prep_result.metadata.get('originalHeight')}->{prep_result.metadata.get('processedWidth')}x{prep_result.metadata.get('processedHeight')}",
+                    "orientationMethod": orientation_method,
+                    "appliedRotation": applied_rotation,
+                    "ocrWorkerMode": worker_mode,
+                    "ocrPasses": ocr_passes,
+                    "tesseractCalls": subprocess_calls,
+                    "timings": timings,
+                },
+                sort_keys=True,
+            ),
+        )
+
         response_metadata = dict(prep_result.metadata)
         response_metadata["orientation"] = {
             "appliedRotation": applied_rotation,
             "method": orientation_method,
-            "osdAttempted": osd_info["attempted"],
-            "osdReliable": osd_info["reliable"],
-            "osdConfidence": osd_info["confidence"],
+            "osdAttempted": False,
+            "osdReliable": False,
+            "osdConfidence": 0.0,
             "readabilityScore": best_score,
             "baselineScore0": zero_score,
             "psmUsed": config.psm,
         }
+        response_metadata["timings"] = timings
 
         return (
             build_ocr_response(

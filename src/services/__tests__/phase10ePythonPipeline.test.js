@@ -188,6 +188,62 @@ await test('5. resolveDeclarationDisplayState separates DETECTED, NEEDS_REVIEW, 
   assert.equal(manual.verificationStatus, 'MANUALLY_VERIFIED');
 });
 
+await test('6. Concurrency preserves image order and session ocrCache eliminates duplicate /ocr/extract calls', async () => {
+  let extractCalls = 0;
+  globalThis.fetch = async (url, init) => {
+    if (url.endsWith('/ocr/health')) {
+      return { ok: true, status: 200, json: async () => ({ status: 'ok', tesseract_installed: true }) };
+    }
+    if (url.endsWith('/ocr/extract')) {
+      extractCalls += 1;
+      const form = init.body;
+      const imgId = form.get('imageId') || 'IMG';
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          raw_text: `Text for ${imgId}`,
+          lines: [{ text: `Text for ${imgId}`, confidence: 0.9, bbox: { x: 1, y: 1, width: 10, height: 5 } }],
+          confidence: 0.9,
+          processing_time_ms: 20,
+          image_metadata: { opencvVersion: '5.1.0', orientation: { appliedRotation: 0 } },
+        }),
+      };
+    }
+    if (url.endsWith('/ocr/parse')) {
+      const body = JSON.parse(init.body);
+      assert.deepEqual(
+        body.images.map((i) => i.source_image_id),
+        ['IMG-1', 'IMG-2', 'IMG-3']
+      );
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ success: true, hasConflicts: false, conflicts: [], rejectedCandidates: [], unifiedData: {} }),
+      };
+    }
+    if (url.endsWith('/ocr/normalize')) {
+      return { ok: true, status: 200, json: async () => ({ success: true, normalized: {} }) };
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  const imgs = [
+    { imageId: 'IMG-1', imageType: 'Front Label', fileName: '1.webp', fileSize: 10, file: new Blob(['1']) },
+    { imageId: 'IMG-2', imageType: 'Back Label', fileName: '2.webp', fileSize: 20, file: new Blob(['2']) },
+    { imageId: 'IMG-3', imageType: 'Side Panel', fileName: '3.webp', fileSize: 30, file: new Blob(['3']) },
+  ];
+  const cache = new Map();
+  const r1 = await runPythonOcrPipeline(imgs, { concurrency: 2, ocrCache: cache, scanId: 'SCN-C1' });
+  assert.equal(extractCalls, 3);
+  assert.equal(r1.timings.perImage.filter((x) => x.cacheHit).length, 0);
+
+  const r2 = await runPythonOcrPipeline(imgs, { concurrency: 2, ocrCache: cache, scanId: 'SCN-C2' });
+  assert.equal(extractCalls, 3);
+  assert.equal(r2.timings.perImage.filter((x) => x.cacheHit).length, 3);
+});
+
 globalThis.fetch = originalFetch;
 
 console.log(`Phase 10E Results: ${passed}/${passed + failed} Passed`);

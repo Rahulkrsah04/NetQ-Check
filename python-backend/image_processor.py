@@ -16,7 +16,7 @@ import numpy as np
 MAX_FILE_BYTES = 10 * 1024 * 1024  # 10 MB
 MIN_LONGEST_DIM = 1000
 UPSCALE_TARGET_DIM = 1800
-MAX_LONGEST_DIM = 2400
+MAX_LONGEST_DIM = 1800
 
 ALLOWED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
 
@@ -29,6 +29,7 @@ class ImageValidationError(ValueError):
 class PreprocessResult:
     png_bytes: bytes
     metadata: Dict[str, Any]
+    gray_image: np.ndarray | None = None
 
 
 def validate_and_decode(image_bytes: bytes, filename: str = "") -> np.ndarray:
@@ -97,22 +98,32 @@ def should_apply_adaptive_threshold(gray: np.ndarray) -> bool:
     return mean_val > 145.0 and std_val < 38.0
 
 
-def preprocess_label_image(image_bytes: bytes, filename: str = "") -> PreprocessResult:
-    """Run controlled OpenCV preprocessing and encode the result as PNG."""
+def preprocess_label_image(
+    image_bytes: bytes,
+    filename: str = "",
+    *,
+    encode_png: bool = True,
+) -> PreprocessResult:
+    """Run controlled OpenCV preprocessing and optionally encode the result as PNG."""
     started = time.perf_counter()
 
+    t_dec0 = time.perf_counter()
     bgr = validate_and_decode(image_bytes, filename=filename)
+    decode_ms = round((time.perf_counter() - t_dec0) * 1000.0, 2)
     orig_h, orig_w = bgr.shape[:2]
 
     # 1. Aspect-ratio-preserving resize only when required
+    t_res0 = time.perf_counter()
     target_w, target_h, resized, resize_mode = compute_target_dimensions(orig_w, orig_h)
     if resized:
         interp = cv2.INTER_CUBIC if resize_mode == "upscale_cubic" else cv2.INTER_AREA
         working = cv2.resize(bgr, (target_w, target_h), interpolation=interp)
     else:
         working = bgr
+    resize_ms = round((time.perf_counter() - t_res0) * 1000.0, 2)
 
     # 2. Convert to grayscale
+    t_prep0 = time.perf_counter()
     gray = cv2.cvtColor(working, cv2.COLOR_BGR2GRAY)
 
     # 3. Edge-preserving denoising (bilateral filter keeps printed characters sharp)
@@ -121,8 +132,10 @@ def preprocess_label_image(image_bytes: bytes, filename: str = "") -> Preprocess
     # 4. Gentle local contrast normalization (CLAHE)
     clahe = cv2.createCLAHE(clipLimit=1.8, tileGridSize=(8, 8))
     enhanced = clahe.apply(denoised)
+    denoise_clahe_ms = round((time.perf_counter() - t_prep0) * 1000.0, 2)
 
     # 5. Conditional thresholding (only when low-contrast bright-background scan)
+    t_th0 = time.perf_counter()
     threshold_applied = False
     if should_apply_adaptive_threshold(enhanced):
         output = cv2.adaptiveThreshold(
@@ -136,10 +149,16 @@ def preprocess_label_image(image_bytes: bytes, filename: str = "") -> Preprocess
         threshold_applied = True
     else:
         output = enhanced
+    threshold_ms = round((time.perf_counter() - t_th0) * 1000.0, 2)
 
-    ok, encoded = cv2.imencode(".png", output)
-    if not ok:
-        raise RuntimeError("OpenCV failed to encode preprocessed image as PNG.")
+    t_enc0 = time.perf_counter()
+    png_bytes = b""
+    if encode_png:
+        ok, encoded = cv2.imencode(".png", output, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+        if not ok:
+            raise RuntimeError("OpenCV failed to encode preprocessed image as PNG.")
+        png_bytes = encoded.tobytes()
+    encode_ms = round((time.perf_counter() - t_enc0) * 1000.0, 2)
 
     elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
     pipeline_steps = ["grayscale", "bilateral_denoise", "clahe_contrast"]
@@ -160,6 +179,14 @@ def preprocess_label_image(image_bytes: bytes, filename: str = "") -> Preprocess
         "thresholdApplied": threshold_applied,
         "pipeline": pipeline_steps,
         "processingTimeMs": elapsed_ms,
+        "timings": {
+            "decodeMs": decode_ms,
+            "resizeMs": resize_ms,
+            "denoiseClaheMs": denoise_clahe_ms,
+            "thresholdMs": threshold_ms,
+            "encodeMs": encode_ms,
+            "totalPreprocessMs": elapsed_ms,
+        },
     }
 
-    return PreprocessResult(png_bytes=encoded.tobytes(), metadata=metadata)
+    return PreprocessResult(png_bytes=png_bytes, metadata=metadata, gray_image=output)

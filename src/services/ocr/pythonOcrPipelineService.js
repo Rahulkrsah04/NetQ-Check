@@ -99,6 +99,8 @@ export async function extractWithPythonOcr(
     baseUrl = DEFAULT_PYTHON_BACKEND_URL,
     language = 'eng',
     psm = 11,
+    scanId = '',
+    imageId = '',
     signal,
   } = {}
 ) {
@@ -111,6 +113,8 @@ export async function extractWithPythonOcr(
   formData.append('image', imageFile, fileName);
   formData.append('language', language);
   formData.append('psm', String(psm));
+  if (scanId) formData.append('scanId', String(scanId));
+  if (imageId) formData.append('imageId', String(imageId));
 
   const payload = await fetchJsonOrThrow(
     `${baseUrl}/ocr/extract`,
@@ -132,17 +136,20 @@ export async function extractWithPythonOcr(
  */
 export async function parseWithPythonBackend(
   ocrImages,
-  { baseUrl = DEFAULT_PYTHON_BACKEND_URL, signal } = {}
+  { baseUrl = DEFAULT_PYTHON_BACKEND_URL, scanId = '', signal } = {}
 ) {
   if (!Array.isArray(ocrImages) || ocrImages.length === 0) {
     throw new PythonBackendError('No OCR results available to parse.', 'MISSING_OCR_DATA');
   }
 
+  const headers = { 'Content-Type': 'application/json' };
+  if (scanId) headers['X-Scan-Id'] = String(scanId);
+
   const payload = await fetchJsonOrThrow(
     `${baseUrl}/ocr/parse`,
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ images: ocrImages }),
     },
     `Python declaration parser unreachable at ${baseUrl}.`,
@@ -161,13 +168,16 @@ export async function parseWithPythonBackend(
  */
 export async function normalizeWithPythonBackend(
   declarations,
-  { baseUrl = DEFAULT_PYTHON_BACKEND_URL, signal } = {}
+  { baseUrl = DEFAULT_PYTHON_BACKEND_URL, scanId = '', signal } = {}
 ) {
+  const headers = { 'Content-Type': 'application/json' };
+  if (scanId) headers['X-Scan-Id'] = String(scanId);
+
   const payload = await fetchJsonOrThrow(
     `${baseUrl}/ocr/normalize`,
     {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ declarations }),
     },
     `Python normalization service unreachable at ${baseUrl}.`,
@@ -230,6 +240,9 @@ export async function runPythonOcrPipeline(
     baseUrl = DEFAULT_PYTHON_BACKEND_URL,
     language = 'eng',
     psm = 11,
+    scanId = '',
+    concurrency = 2,
+    ocrCache = null,
     onStage = () => {},
     signal,
   } = {}
@@ -238,32 +251,74 @@ export async function runPythonOcrPipeline(
     throw new PythonBackendError('Please upload or capture at least one product label image.', 'MISSING_IMAGE');
   }
 
+  const nowMs = () => (typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now());
+  const roundMs = (val) => Math.round(val * 100) / 100;
+  const effectiveScanId = scanId || `SCN-PIPE-${Date.now()}`;
+  const pipelineStarted = nowMs();
+
+  const tHealth0 = nowMs();
   await checkPythonOcrHealth({ baseUrl, signal });
+  const healthMs = roundMs(nowMs() - tHealth0);
 
-  const ocrItems = [];
-  const rawTextSegments = [];
-  const preprocessReport = [];
+  const count = labelImages.length;
+  const ocrItems = new Array(count);
+  const rawTextSegments = new Array(count);
+  const preprocessReport = new Array(count);
+  const perImageTimings = new Array(count);
 
-  for (const img of labelImages) {
+  const workerLimit = Math.max(1, Math.min(Number(concurrency) || 2, count));
+  let cursor = 0;
+
+  const processOne = async (idx) => {
+    const img = labelImages[idx];
     if (signal?.aborted) throw createAbortError();
     onStage('ocr_extraction', img);
 
-    const ocrPayload = await extractWithPythonOcr(img.file, {
-      baseUrl,
-      language,
-      psm,
-      signal,
-    });
+    const cacheKey = `${img.imageId || idx}:${img.fileName || ''}:${img.fileSize || img.file?.size || 0}:${img.file?.lastModified || 0}:${language}:${psm}`;
+    const cached = ocrCache && typeof ocrCache.get === 'function' ? ocrCache.get(cacheKey) : null;
+
+    const tImg0 = nowMs();
+    let cacheHit = false;
+    let ocrPayload;
+    if (cached) {
+      ocrPayload = cached;
+      cacheHit = true;
+    } else {
+      ocrPayload = await extractWithPythonOcr(img.file, {
+        baseUrl,
+        language,
+        psm,
+        scanId: effectiveScanId,
+        imageId: img.imageId,
+        signal,
+      });
+      if (ocrCache && typeof ocrCache.set === 'function') {
+        ocrCache.set(cacheKey, ocrPayload);
+      }
+    }
+    const roundTripMs = roundMs(nowMs() - tImg0);
 
     const meta = ocrPayload.image_metadata || {};
     const appliedRot = meta.orientation?.appliedRotation || 0;
     const rotNote = appliedRot ? ` (Auto-rotated ${appliedRot}°)` : '';
 
-    if (ocrPayload.raw_text && ocrPayload.raw_text.trim()) {
-      rawTextSegments.push(`[${img.imageType} — ${img.fileName}${rotNote}]\n${ocrPayload.raw_text.trim()}`);
-    }
+    rawTextSegments[idx] =
+      ocrPayload.raw_text && ocrPayload.raw_text.trim()
+        ? `[${img.imageType} — ${img.fileName}${rotNote}]\n${ocrPayload.raw_text.trim()}`
+        : null;
 
-    preprocessReport.push({
+    const serverExtractMs = cacheHit ? 0 : (ocrPayload.processing_time_ms || meta.processingTimeMs || 0);
+    const networkTransferMs = roundMs(Math.max(0, roundTripMs - serverExtractMs));
+    perImageTimings[idx] = {
+      imageId: img.imageId,
+      cacheHit,
+      roundTripMs,
+      serverExtractMs,
+      networkTransferMs,
+      serverBreakdown: meta.timings || null,
+    };
+
+    preprocessReport[idx] = {
       imageId: img.imageId,
       imageType: img.imageType,
       fileName: img.fileName,
@@ -274,27 +329,46 @@ export async function runPythonOcrPipeline(
       processedWidth: meta.processedWidth || 0,
       processedHeight: meta.processedHeight || 0,
       pipeline: meta.pipeline || [],
-      processingTimeMs: ocrPayload.processing_time_ms || meta.processingTimeMs || 0,
+      processingTimeMs: serverExtractMs,
       orientation: meta.orientation || null,
       ocrConfidence: ocrPayload.confidence,
-    });
+      timings: meta.timings || null,
+      cacheHit,
+    };
 
-    ocrItems.push({
+    ocrItems[idx] = {
       raw_text: ocrPayload.raw_text || '',
       lines: ocrPayload.lines || [],
       source_image_id: img.imageId,
       source_image_type: img.imageType,
-    });
-  }
+    };
+  };
+
+  const workers = Array.from({ length: workerLimit }, async () => {
+    while (true) {
+      if (signal?.aborted) throw createAbortError();
+      const idx = cursor++;
+      if (idx >= count) break;
+      await processOne(idx);
+    }
+  });
+  await Promise.all(workers);
+
+  const filteredRawSegments = rawTextSegments.filter(Boolean);
 
   if (signal?.aborted) throw createAbortError();
   onStage('declaration_detection');
-  const parseRes = await parseWithPythonBackend(ocrItems, { baseUrl, signal });
+  const tParse0 = nowMs();
+  const parseRes = await parseWithPythonBackend(ocrItems, { baseUrl, scanId: effectiveScanId, signal });
+  const parseRoundTripMs = roundMs(nowMs() - tParse0);
 
   if (signal?.aborted) throw createAbortError();
   onStage('data_fusion');
-  const normRes = await normalizeWithPythonBackend(parseRes.unifiedData || {}, { baseUrl, signal });
+  const tNorm0 = nowMs();
+  const normRes = await normalizeWithPythonBackend(parseRes.unifiedData || {}, { baseUrl, scanId: effectiveScanId, signal });
+  const normalizeRoundTripMs = roundMs(nowMs() - tNorm0);
 
+  const tMap0 = nowMs();
   const unifiedData = {};
   const normMap = normRes.normalized || {};
   const fusedMap = parseRes.unifiedData || {};
@@ -324,6 +398,8 @@ export async function runPythonOcrPipeline(
       warning: 'CONFLICT DETECTED: Different non-equivalent values extracted across label images.',
     };
   });
+  const frontendMapMs = roundMs(nowMs() - tMap0);
+  const totalPipelineMs = roundMs(nowMs() - pipelineStarted);
 
   return {
     fusionResult: {
@@ -332,8 +408,19 @@ export async function runPythonOcrPipeline(
       hasConflicts: Boolean(parseRes.hasConflicts || conflicts.length > 0),
       rejectedCandidates: parseRes.rejectedCandidates || [],
     },
-    combinedRawText: rawTextSegments.join('\n\n'),
+    combinedRawText: filteredRawSegments.join('\n\n'),
     preprocessReport,
     ocrItems,
+    timings: {
+      scanId: effectiveScanId,
+      healthMs,
+      perImage: perImageTimings,
+      parseRoundTripMs,
+      serverParseTimings: parseRes.timings || null,
+      normalizeRoundTripMs,
+      serverNormalizeTimings: normRes.timings || null,
+      frontendMapMs,
+      totalPipelineMs,
+    },
   };
 }

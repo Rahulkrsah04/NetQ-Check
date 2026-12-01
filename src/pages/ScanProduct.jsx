@@ -102,6 +102,7 @@ export default function ScanProduct() {
   const createdBlobUrlsRef = useRef(new Set());
   const activeScanIdRef = useRef(0);
   const activeAbortRef = useRef(null);
+  const ocrExtractCacheRef = useRef(new Map());
   const isMountedRef = useRef(true);
 
   const cancelActiveScan = useCallback(() => {
@@ -266,6 +267,9 @@ export default function ScanProduct() {
     }
     if (target?.imageId) {
       releaseManagedImage(target.imageId);
+      for (const k of ocrExtractCacheRef.current.keys()) {
+        if (k.startsWith(`${target.imageId}:`)) ocrExtractCacheRef.current.delete(k);
+      }
     }
     const nextImages = labelImages.filter((img, idx) => img.imageId !== idOrIdx && idx !== idOrIdx);
     setLabelImages(nextImages);
@@ -288,6 +292,11 @@ export default function ScanProduct() {
       if (target.preview) {
         revokeTrackedBlobUrl(target.preview);
       }
+      if (target.imageId) {
+        for (const k of ocrExtractCacheRef.current.keys()) {
+          if (k.startsWith(`${target.imageId}:`)) ocrExtractCacheRef.current.delete(k);
+        }
+      }
       setLabelImages(prev =>
         prev.map((item, idx) =>
           idx === targetIdx
@@ -307,6 +316,7 @@ export default function ScanProduct() {
     releaseAllManagedImages();
     clearActiveScanSession();
     setLabelImages([]);
+    ocrExtractCacheRef.current.clear();
     setEditedData({});
     setSelectedCategory('GENERAL_PACKAGED');
     setMatchedProducts([]);
@@ -370,6 +380,9 @@ export default function ScanProduct() {
         try {
           setAnalysisProgress({ stepIndex: 2, stepName: PROCESS_STEPS[2] });
           const pyRes = await runPythonOcrPipeline(imagesToProcess, {
+            scanId: `SCAN-UI-${scanId}`,
+            ocrCache: ocrExtractCacheRef.current,
+            concurrency: 2,
             signal: controller.signal,
             onStage: (stageName) => {
               if (!isScanCurrent()) return;
@@ -389,12 +402,11 @@ export default function ScanProduct() {
           collectedPreprocessMeta = pyRes.preprocessReport;
 
           setAnalysisProgress({ stepIndex: 5, stepName: PROCESS_STEPS[5] });
-          for (const img of imagesToProcess) {
-            if (!isScanCurrent()) return;
-            const bc = await detectBarcodes(img.file, img.imageId, { isDemoPreset: img.isDemoPreset });
-            if (!isScanCurrent()) return;
-            setBarcodeResults((prev) => [...prev, bc]);
-          }
+          const barcodeResultsList = await Promise.all(
+            imagesToProcess.map((img) => detectBarcodes(img.file, img.imageId, { isDemoPreset: img.isDemoPreset }))
+          );
+          if (!isScanCurrent()) return;
+          setBarcodeResults(barcodeResultsList);
         } catch (pyErr) {
           if (pyErr?.name === 'AbortError' || !isScanCurrent()) return;
           const errMsg = pyErr?.message || 'Python OCR + OpenCV pipeline backend is unavailable.';

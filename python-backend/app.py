@@ -13,6 +13,7 @@ import logging
 import os
 from pathlib import Path
 import platform
+import time
 import cv2
 import numpy as np
 from flask import Flask, Response, g, jsonify, request, send_file, send_from_directory
@@ -393,12 +394,35 @@ def ocr_extract():
             400,
         )
 
+    scan_id = (request.headers.get("X-Scan-Id") or request.form.get("scanId") or "").strip()
+    image_id = (request.headers.get("X-Image-Id") or request.form.get("imageId") or "").strip()
+    req_started = time.perf_counter()
     uploaded = request.files["image"]
+    image_bytes = uploaded.read()
+    upload_read_ms = round((time.perf_counter() - req_started) * 1000.0, 2)
+
     payload, status_code = ocr_engine.extract_from_bytes(
-        uploaded.read(),
+        image_bytes,
         filename=uploaded.filename or "",
         language=language,
         psm=psm,
+        scan_id=scan_id,
+        image_id=image_id,
+    )
+    handler_total_ms = round((time.perf_counter() - req_started) * 1000.0, 2)
+    meta = payload.get("image_metadata")
+    if isinstance(meta, dict):
+        timings = meta.setdefault("timings", {})
+        timings["uploadReadMs"] = upload_read_ms
+        timings["flaskExtractHandlerMs"] = handler_total_ms
+    logger.info(
+        "API_OCR_EXTRACT scanId=%s imageId=%s status=%s bytes=%s uploadReadMs=%.2f handlerMs=%.2f",
+        scan_id or "-",
+        image_id or "-",
+        status_code,
+        len(image_bytes),
+        upload_read_ms,
+        handler_total_ms,
     )
     return jsonify(payload), status_code
 
@@ -406,10 +430,13 @@ def ocr_extract():
 @app.post("/ocr/parse")
 @require_auth
 def ocr_parse():
+    t0 = time.perf_counter()
     data = request.get_json(silent=True) or {}
+    scan_id = (request.headers.get("X-Scan-Id") or data.get("scanId") or "").strip()
     images = data.get("images")
     if isinstance(images, list) and len(images) > 0:
         parsed_per_image = []
+        t_parse_start = time.perf_counter()
         for idx, item in enumerate(images, start=1):
             raw_text = item.get("raw_text") or ""
             lines = item.get("lines") or []
@@ -428,34 +455,62 @@ def ocr_parse():
                     "extractedData": parsed,
                 }
             )
+        parse_ms = round((time.perf_counter() - t_parse_start) * 1000.0, 2)
+        t_fuse_start = time.perf_counter()
         fused = fuse_multi_image_declarations(parsed_per_image)
-        return jsonify({"success": True, "mode": "multi_image", **fused, "perImage": parsed_per_image}), 200
+        fusion_ms = round((time.perf_counter() - t_fuse_start) * 1000.0, 2)
+        total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        logger.info(
+            "API_OCR_PARSE scanId=%s mode=multi_image images=%s parseMs=%.2f fusionMs=%.2f totalMs=%.2f",
+            scan_id or "-",
+            len(images),
+            parse_ms,
+            fusion_ms,
+            total_ms,
+        )
+        return jsonify({
+            "success": True,
+            "mode": "multi_image",
+            **fused,
+            "perImage": parsed_per_image,
+            "timings": {"parseMs": parse_ms, "fusionMs": fusion_ms, "totalMs": total_ms},
+        }), 200
 
     raw_text = data.get("raw_text")
     if not isinstance(raw_text, str):
         return jsonify({"success": False, "error": "Missing 'raw_text' string or 'images' array in JSON body."}), 400
 
+    img_id = data.get("source_image_id") or "IMG-01"
     parsed = parse_ocr_declarations(
         raw_text,
         lines=data.get("lines") or [],
-        source_image_id=data.get("source_image_id") or "IMG-01",
+        source_image_id=img_id,
         source_image_type=data.get("source_image_type") or "Front Label",
     )
-    return jsonify({"success": True, "mode": "single_image", "declarations": parsed}), 200
+    total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+    logger.info("API_OCR_PARSE scanId=%s imageId=%s mode=single_image totalMs=%.2f", scan_id or "-", img_id, total_ms)
+    return jsonify({"success": True, "mode": "single_image", "declarations": parsed, "timings": {"parseMs": total_ms, "totalMs": total_ms}}), 200
 
 
 @app.post("/ocr/normalize")
 @require_auth
 def ocr_normalize():
+    t0 = time.perf_counter()
     data = request.get_json(silent=True) or {}
+    scan_id = (request.headers.get("X-Scan-Id") or data.get("scanId") or "").strip()
 
     if isinstance(data.get("declarations"), dict):
+        t_norm0 = time.perf_counter()
         normalized = normalize_extracted_data(data["declarations"])
-        return jsonify({"success": True, "mode": "declarations", "normalized": normalized}), 200
+        norm_ms = round((time.perf_counter() - t_norm0) * 1000.0, 2)
+        total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        logger.info("API_OCR_NORMALIZE scanId=%s mode=declarations normMs=%.2f totalMs=%.2f", scan_id or "-", norm_ms, total_ms)
+        return jsonify({"success": True, "mode": "declarations", "normalized": normalized, "timings": {"normalizeMs": norm_ms, "totalMs": total_ms}}), 200
 
     images = data.get("images")
     if isinstance(images, list) and len(images) > 0:
         parsed_per_image = []
+        t_parse0 = time.perf_counter()
         for idx, item in enumerate(images, start=1):
             raw_text = item.get("raw_text") or ""
             lines = item.get("lines") or []
@@ -474,8 +529,23 @@ def ocr_normalize():
                     "extractedData": parsed,
                 }
             )
+        parse_ms = round((time.perf_counter() - t_parse0) * 1000.0, 2)
+        t_fuse0 = time.perf_counter()
         fused = fuse_multi_image_declarations(parsed_per_image)
+        fusion_ms = round((time.perf_counter() - t_fuse0) * 1000.0, 2)
+        t_norm0 = time.perf_counter()
         normalized = normalize_extracted_data(fused["unifiedData"])
+        norm_ms = round((time.perf_counter() - t_norm0) * 1000.0, 2)
+        total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        logger.info(
+            "API_OCR_NORMALIZE scanId=%s mode=multi_image images=%s parseMs=%.2f fusionMs=%.2f normMs=%.2f totalMs=%.2f",
+            scan_id or "-",
+            len(images),
+            parse_ms,
+            fusion_ms,
+            norm_ms,
+            total_ms,
+        )
         return (
             jsonify(
                 {
@@ -485,6 +555,7 @@ def ocr_normalize():
                     "conflicts": fused["conflicts"],
                     "hasConflicts": fused["hasConflicts"],
                     "rejectedCandidates": fused["rejectedCandidates"],
+                    "timings": {"parseMs": parse_ms, "fusionMs": fusion_ms, "normalizeMs": norm_ms, "totalMs": total_ms},
                 }
             ),
             200,
@@ -499,7 +570,8 @@ def ocr_normalize():
             source_image_type=data.get("source_image_type") or "Front Label",
         )
         normalized = normalize_extracted_data(parsed)
-        return jsonify({"success": True, "mode": "single_image", "declarations": parsed, "normalized": normalized}), 200
+        total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        return jsonify({"success": True, "mode": "single_image", "declarations": parsed, "normalized": normalized, "timings": {"totalMs": total_ms}}), 200
 
     return (
         jsonify({"success": False, "error": "Expected 'declarations', 'images', or 'raw_text' in JSON body."}),
