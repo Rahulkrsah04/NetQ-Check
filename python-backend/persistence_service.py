@@ -128,17 +128,27 @@ def _normalize_declarations_list(scan_id: str, declarations_input: Any) -> List[
         if not field_key:
             continue
 
-        raw_val = entry.get("rawValue")
-        if raw_val is None:
-            raw_val = entry.get("raw_value")
-        if raw_val is None:
-            raw_val = entry.get("value")
+        is_manual_edit = bool(entry.get("isManualEdit") or entry.get("is_manual_edit") or entry.get("manualOverride"))
 
-        norm_val = entry.get("normalizedValue")
-        if norm_val is None:
-            norm_val = entry.get("normalized_value")
-        if norm_val is None:
-            norm_val = entry.get("value")
+        if is_manual_edit and "value" in entry:
+            raw_val = entry.get("value")
+            norm_val = entry.get("normalizedValue")
+            if norm_val is None:
+                norm_val = entry.get("normalized_value")
+            if norm_val is None:
+                norm_val = raw_val
+        else:
+            raw_val = entry.get("rawValue")
+            if raw_val is None:
+                raw_val = entry.get("raw_value")
+            if raw_val is None:
+                raw_val = entry.get("value")
+
+            norm_val = entry.get("normalizedValue")
+            if norm_val is None:
+                norm_val = entry.get("normalized_value")
+            if norm_val is None:
+                norm_val = entry.get("value")
 
         orig_val = entry.get("originalValue")
         if orig_val is None:
@@ -146,7 +156,7 @@ def _normalize_declarations_list(scan_id: str, declarations_input: Any) -> List[
         if orig_val is None:
             orig_val = raw_val
 
-        status = str(entry.get("status") or ("MANUALLY_VERIFIED" if entry.get("isManualEdit") else "NOT_DETECTED"))
+        status = str(entry.get("status") or ("MANUALLY_VERIFIED" if is_manual_edit else "NOT_DETECTED"))
         image_region = entry.get("imageRegion")
         if image_region is None:
             image_region = entry.get("image_region")
@@ -176,7 +186,7 @@ def _normalize_declarations_list(scan_id: str, declarations_input: Any) -> List[
                     entry.get("manualVerificationRequired") or entry.get("manual_verification_required")
                 ),
                 "rejected_as_noise": bool(entry.get("rejectedAsNoise") or entry.get("rejected_as_noise")),
-                "is_manual_edit": bool(entry.get("isManualEdit") or entry.get("is_manual_edit")),
+                "is_manual_edit": is_manual_edit,
                 "source_image_id": None if src_img_id is None else str(src_img_id),
                 "source_image_type": None if src_img_type is None else str(src_img_type),
                 "image_region": image_region,
@@ -821,18 +831,28 @@ def get_inspection(
         declarations_list: List[Dict[str, Any]] = []
         for row in decl_rows:
             region = from_json(row["image_region_json"], None)
+            is_rejected = bool(row["rejected_as_noise"])
+            status_val = str(row["status"] or "NOT_DETECTED")
+            display_val = (
+                None
+                if (is_rejected or status_val == "NOT_DETECTED")
+                else (row["normalized_value"] if row["normalized_value"] is not None else row["raw_value"])
+            )
+            is_manual = bool(row["is_manual_edit"])
             item = {
                 "declarationId": row["declaration_id"],
                 "scanId": row["scan_id"],
                 "fieldKey": row["field_key"],
+                "value": display_val,
                 "rawValue": row["raw_value"],
                 "normalizedValue": row["normalized_value"],
                 "originalValue": row["original_value"],
                 "confidence": row["confidence"],
-                "status": row["status"],
+                "status": status_val,
                 "manualVerificationRequired": bool(row["manual_verification_required"]),
-                "rejectedAsNoise": bool(row["rejected_as_noise"]),
-                "isManualEdit": bool(row["is_manual_edit"]),
+                "rejectedAsNoise": is_rejected,
+                "isManualEdit": is_manual,
+                "manualOverride": is_manual,
                 "sourceImageId": row["source_image_id"],
                 "sourceImageType": row["source_image_type"],
                 "imageRegion": region,

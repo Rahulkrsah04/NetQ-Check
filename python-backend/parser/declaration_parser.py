@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Optional
 
-from .evidence_mapper import build_declaration_record, resolve_field_bbox
+from .evidence_mapper import build_declaration_record, resolve_field_evidence
 from .field_extractors import (
     extract_consumer_care,
     extract_country_of_origin,
@@ -76,7 +76,9 @@ def _finalize_standard_field(
             remarks=extracted.get("notDetectedReason") or not_detected_remark,
         )
 
-    quality = assess_declaration_value_quality(field_key, val, conf)
+    bbox, line_conf = resolve_field_evidence(lines, bbox_matcher, multi_line=multi_line_bbox)
+    eff_conf = round(min(conf, line_conf), 4) if line_conf is not None else conf
+    quality = assess_declaration_value_quality(field_key, val, eff_conf)
     if not quality["isValid"]:
         return build_declaration_record(
             value=None,
@@ -96,12 +98,12 @@ def _finalize_standard_field(
         or extracted.get("manualVerificationRequired")
         or extracted.get("uncertainCorrection")
         or quality["needsReview"]
+        or (eff_conf < 0.75)
     )
-    bbox = resolve_field_bbox(lines, bbox_matcher, multi_line=multi_line_bbox)
     return build_declaration_record(
         value=val,
         original_value=orig or val,
-        confidence=conf,
+        confidence=eff_conf,
         source_image_id=source_image_id,
         source_image_type=source_image_type,
         bounding_box=bbox,
@@ -172,9 +174,18 @@ def parse_ocr_declarations(
 
     # MRP
     mrp_matcher = re.compile(r"m\.?\s*r\.?\s*p\.?|maximum\s*retail\s*price|₹|rs\.?", re.IGNORECASE)
-    mrp_bbox = resolve_field_bbox(lines, mrp_matcher) if (mrp_res["packageMRP"] or mrp_res["isAmbiguous"]) else None
+    mrp_bbox, mrp_line_conf = (
+        resolve_field_evidence(lines, mrp_matcher)
+        if (mrp_res["packageMRP"] or mrp_res["isAmbiguous"])
+        else (None, None)
+    )
     if mrp_res["packageMRP"]:
-        mrp_quality = assess_declaration_value_quality("mrp", mrp_res["packageMRP"], mrp_res["confidence"])
+        mrp_eff_conf = (
+            round(min(float(mrp_res["confidence"] or 0.0), mrp_line_conf), 4)
+            if mrp_line_conf is not None
+            else mrp_res["confidence"]
+        )
+        mrp_quality = assess_declaration_value_quality("mrp", mrp_res["packageMRP"], mrp_eff_conf)
         if not mrp_quality["isValid"]:
             mrp_field = build_declaration_record(
                 value=None,
@@ -189,12 +200,15 @@ def parse_ocr_declarations(
             )
         else:
             needs_mrp_review = bool(
-                mrp_res["isAmbiguous"] or mrp_res["uncertainCorrection"] or mrp_quality["needsReview"]
+                mrp_res["isAmbiguous"]
+                or mrp_res["uncertainCorrection"]
+                or mrp_quality["needsReview"]
+                or (float(mrp_eff_conf or 0.0) < 0.75)
             )
             mrp_field = build_declaration_record(
                 value=mrp_res["packageMRP"],
                 original_value=mrp_res["originalValue"] or mrp_res["packageMRP"],
-                confidence=mrp_res["confidence"],
+                confidence=mrp_eff_conf,
                 source_image_id=source_image_id,
                 source_image_type=source_image_type,
                 bounding_box=mrp_bbox,
@@ -327,6 +341,7 @@ def apply_manual_correction(
 
     updated["value"] = cleaned
     updated["status"] = "DETECTED"
+    updated["confidence"] = round(max(float(updated.get("confidence") or 0.0), 0.85), 4)
     updated["manualOverride"] = True
     updated["manualVerificationRequired"] = False
     updated["rejectedAsNoise"] = False

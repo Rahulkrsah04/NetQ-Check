@@ -6,33 +6,177 @@
 import { getStatusConfig } from './complianceEngine.js';
 
 /**
+ * Extracts canonical/display string from a declaration field object or primitive.
+ */
+function resolveDeclarationText(fieldObj) {
+  if (fieldObj === null || fieldObj === undefined) return null;
+  if (typeof fieldObj === 'string' || typeof fieldObj === 'number') {
+    const str = String(fieldObj).trim();
+    return str !== '' ? str : null;
+  }
+  if (typeof fieldObj !== 'object') return null;
+
+  const candidates = [
+    fieldObj.normalizedValue,
+    fieldObj.value,
+    fieldObj.rawValue,
+    fieldObj.extractedValue,
+    fieldObj.observedValue,
+    fieldObj.originalValue,
+  ];
+  for (const cand of candidates) {
+    if (cand !== null && cand !== undefined && String(cand).trim() !== '') {
+      return String(cand).trim();
+    }
+  }
+  return null;
+}
+
+/**
+ * Merges final normalized declarations, extractedData, and compliance checklist checks
+ * into one unified dictionary so the PDF Product Summary and Detailed Checklist never diverge.
+ * @param {Object} params
+ * @returns {Object}
+ */
+export function buildUnifiedPdfDeclarations({
+  extractedData = {},
+  normalizedData = {},
+  complianceResults = [],
+} = {}) {
+  const unified = {};
+  const keys = new Set([
+    'productName',
+    'brand',
+    'netQuantity',
+    'mrp',
+    'unitSalePrice',
+    'manufacturer',
+    'manufactureDate',
+    'expiryDate',
+    'consumerCare',
+    'countryOfOrigin',
+    ...Object.keys(extractedData || {}),
+    ...Object.keys(normalizedData || {}),
+  ]);
+
+  const checkByKey = {};
+  (complianceResults || []).forEach((chk) => {
+    if (!chk || typeof chk !== 'object') return;
+    const key = chk.dataKey || chk.fieldName;
+    if (key && !checkByKey[key]) {
+      checkByKey[key] = chk;
+    }
+  });
+
+  keys.forEach((key) => {
+    const ext = extractedData?.[key];
+    const norm = normalizedData?.[key];
+    const chk = checkByKey[key];
+
+    const extObj = typeof ext === 'object' && ext !== null ? ext : (ext ? { value: ext, confidence: 0.9 } : null);
+    const normObj = typeof norm === 'object' && norm !== null ? norm : (norm ? { value: norm, normalizedValue: norm, confidence: 0.9 } : null);
+
+    // Prefer final normalized object -> extracted object -> compliance check fallback
+    const base = {
+      ...(extObj || {}),
+      ...(normObj || {}),
+    };
+
+    const chkRejected = Boolean(chk?.rejectedAsNoise);
+    const baseRejected = Boolean(base.rejectedAsNoise || base.status === 'REJECTED_NOISE');
+    const rejectedAsNoise = chkRejected || baseRejected;
+
+    const chkManualOverride = Boolean(chk?.manualOverride);
+    const manualOverride = chkManualOverride || Boolean(base.manualOverride || base.isManualEdit);
+
+    const resolvedVal = rejectedAsNoise
+      ? null
+      : (resolveDeclarationText(normObj) ??
+        resolveDeclarationText(extObj) ??
+        (chk ? resolveDeclarationText({ normalizedValue: chk.normalizedValue, extractedValue: chk.extractedValue, observedValue: chk.observedValue, value: chk.value }) : null));
+
+    const chkNeedsReview = chk?.status === 'REVIEW' || Boolean(chk?.manualVerificationRequired);
+    const baseNeedsReview = Boolean(base.manualVerificationRequired) || base.status === 'NEEDS_REVIEW';
+    const manualVerificationRequired = manualOverride
+      ? Boolean(base.manualVerificationRequired || chk?.manualVerificationRequired)
+      : (baseNeedsReview || chkNeedsReview);
+
+    const confidence =
+      typeof base.confidence === 'number'
+        ? base.confidence
+        : (typeof chk?.confidence === 'number' ? chk.confidence : null);
+
+    unified[key] = {
+      ...base,
+      value: resolvedVal,
+      normalizedValue: resolvedVal ?? base.normalizedValue ?? null,
+      confidence,
+      rejectedAsNoise,
+      manualOverride,
+      manualVerificationRequired,
+      status: rejectedAsNoise
+        ? 'REJECTED_NOISE'
+        : (!resolvedVal
+            ? 'NOT_DETECTED'
+            : (manualVerificationRequired ? 'NEEDS_REVIEW' : (manualOverride ? 'MANUALLY_VERIFIED' : (base.status || 'DETECTED')))),
+    };
+  });
+
+  return unified;
+}
+
+/**
  * Formats a declaration field for the PDF Product Information section,
  * explicitly distinguishing verified, unverified (manual review), rejected noise,
  * and missing declarations.
- * @param {Object|null|undefined} fieldObj
+ * @param {Object|string|null|undefined} fieldObj
  * @returns {string}
  */
 export function formatPdfDeclarationValue(fieldObj) {
-  if (!fieldObj || typeof fieldObj !== 'object') {
+  if (fieldObj === null || fieldObj === undefined) {
     return 'Missing / Not Detected';
   }
-  const hasVal = fieldObj.value !== null && fieldObj.value !== undefined && String(fieldObj.value).trim() !== '';
-  if (!hasVal) {
-    if (fieldObj.rejectedAsNoise) {
-      return 'Not Detected (Rejected OCR Noise)';
-    }
+  if (typeof fieldObj === 'string' || typeof fieldObj === 'number') {
+    const str = String(fieldObj).trim();
+    return str !== '' ? `${str} [Verified]` : 'Missing / Not Detected';
+  }
+  if (typeof fieldObj !== 'object') {
     return 'Missing / Not Detected';
   }
+  if (fieldObj.rejectedAsNoise || fieldObj.status === 'REJECTED_NOISE') {
+    return 'Not Detected (Rejected OCR Noise)';
+  }
+
+  // Strictly respect explicit rejection or empty primary value when normalized/raw aren't merely missing .value
+  const primaryText =
+    fieldObj.value !== null && fieldObj.value !== undefined && String(fieldObj.value).trim() !== ''
+      ? String(fieldObj.value).trim()
+      : null;
+  const fallbackText =
+    primaryText === null && fieldObj.status !== 'NOT_DETECTED'
+      ? (fieldObj.normalizedValue !== null && fieldObj.normalizedValue !== undefined && String(fieldObj.normalizedValue).trim() !== ''
+          ? String(fieldObj.normalizedValue).trim()
+          : (fieldObj.rawValue !== null && fieldObj.rawValue !== undefined && String(fieldObj.rawValue).trim() !== ''
+              ? String(fieldObj.rawValue).trim()
+              : null))
+      : null;
+  const displayText = primaryText ?? fallbackText;
+
+  if (!displayText) {
+    return 'Missing / Not Detected';
+  }
+
   const conf = typeof fieldObj.confidence === 'number' ? fieldObj.confidence : null;
   const needsReview =
     Boolean(fieldObj.manualVerificationRequired) ||
     fieldObj.status === 'NEEDS_REVIEW' ||
+    fieldObj.status === 'REVIEW' ||
     (conf !== null && conf > 0 && conf < 0.75);
 
   if (needsReview) {
-    return `${fieldObj.value} [Needs Manual Review]`;
+    return `${displayText} [Needs Manual Review]`;
   }
-  return `${fieldObj.value} [Verified]`;
+  return `${displayText} [Verified]`;
 }
 
 /**
@@ -41,7 +185,12 @@ export function formatPdfDeclarationValue(fieldObj) {
  * @returns {Promise<{ pdf: Object, filename: string }>}
  */
 export async function createPDFReportDocument(reportData) {
-  const { scan, extractedData, complianceResults, summary, overallStatus, category, audit } = reportData;
+  const { scan, extractedData, normalizedData, complianceResults, summary, overallStatus, category, audit } = reportData;
+  const unifiedDeclarations = buildUnifiedPdfDeclarations({
+    extractedData,
+    normalizedData: normalizedData || audit?.normalizedData || scan?.normalizedData,
+    complianceResults,
+  });
 
   // Dynamically load jsPDF on-demand to avoid bundling ~391 KB into initial page load
   let jsPDF;
@@ -139,15 +288,16 @@ export async function createPDFReportDocument(reportData) {
   y += 5;
 
   const infoRows = [
-    ['Product Name', formatPdfDeclarationValue(extractedData?.productName)],
-    ['Brand', formatPdfDeclarationValue(extractedData?.brand)],
+    ['Product Name', formatPdfDeclarationValue(unifiedDeclarations.productName)],
+    ['Brand', formatPdfDeclarationValue(unifiedDeclarations.brand)],
     ['Commodity Category', category?.name || 'General Packaged Commodity'],
-    ['Net Quantity', formatPdfDeclarationValue(extractedData?.netQuantity)],
-    ['MRP', formatPdfDeclarationValue(extractedData?.mrp)],
-    ['Manufacturer / Importer', formatPdfDeclarationValue(extractedData?.manufacturer)],
-    ['Manufacturing Date', formatPdfDeclarationValue(extractedData?.manufactureDate)],
-    ['Consumer Care Helpline', formatPdfDeclarationValue(extractedData?.consumerCare)],
-    ['Country of Origin', formatPdfDeclarationValue(extractedData?.countryOfOrigin)],
+    ['Net Quantity', formatPdfDeclarationValue(unifiedDeclarations.netQuantity)],
+    ['MRP', formatPdfDeclarationValue(unifiedDeclarations.mrp)],
+    ['Manufacturer / Importer', formatPdfDeclarationValue(unifiedDeclarations.manufacturer)],
+    ['Manufacturing Date', formatPdfDeclarationValue(unifiedDeclarations.manufactureDate)],
+    ['Expiry / Best Before', formatPdfDeclarationValue(unifiedDeclarations.expiryDate)],
+    ['Consumer Care Helpline', formatPdfDeclarationValue(unifiedDeclarations.consumerCare)],
+    ['Country of Origin', formatPdfDeclarationValue(unifiedDeclarations.countryOfOrigin)],
   ];
 
   infoRows.forEach(([label, val], i) => {
@@ -184,11 +334,17 @@ export async function createPDFReportDocument(reportData) {
       : result.status === 'FAIL' ? [220, 38, 38]
       : result.status === 'REVIEW' ? [217, 119, 6] : [107, 114, 128];
 
+    const checkKey = result.dataKey || result.fieldName;
+    const summaryFallback = checkKey ? unifiedDeclarations?.[checkKey]?.value : null;
+    const checklistDisplay = result.rejectedAsNoise
+      ? 'Not Detected (Rejected OCR Noise)'
+      : (result.normalizedValue || result.extractedValue || result.observedValue || result.value || summaryFallback || 'Not Detected');
+
     pdf.setFont('helvetica', 'normal');
     pdf.setFontSize(8);
     pdf.setTextColor(23, 32, 51);
     pdf.text(truncate(result.requirementName || result.requirement, 35), margin + 2, y + 5);
-    pdf.text(truncate(result.extractedValue || result.value || 'Not Detected', 30), margin + 65, y + 5);
+    pdf.text(truncate(checklistDisplay, 30), margin + 65, y + 5);
 
     pdf.setFont('helvetica', 'bold');
     pdf.setTextColor(...statusColor);
@@ -207,6 +363,10 @@ export async function createPDFReportDocument(reportData) {
   // ----------------------------------------
   // Summary Stats
   // ----------------------------------------
+  if (y > pageH - 55) {
+    pdf.addPage();
+    y = margin;
+  }
   const statsY = y;
   const boxW = contentW / 4;
   const statItems = [
@@ -246,14 +406,15 @@ export async function createPDFReportDocument(reportData) {
   y += 18;
 
   // Footer
+  const totalPages = pdf.getNumberOfPages();
   addLine(pageH - 10);
   pdf.setFont('helvetica', 'normal');
   pdf.setFontSize(7);
   pdf.setTextColor(107, 114, 128);
   pdf.text('NetQ Check — Scan. Verify. Comply. (Engine v3.0.0)', margin, pageH - 6);
-  pdf.text(`Page 1`, pageW - margin, pageH - 6, { align: 'right' });
+  pdf.text(`Page ${totalPages} of ${totalPages}`, pageW - margin, pageH - 6, { align: 'right' });
 
-  const filename = `NetQCheck_ScreeningReport_${scan?.id || Date.now()}.pdf`;
+  const filename = `NetQCheck_ScreeningReport_${scan?.id || scan?.scanId || Date.now()}.pdf`;
   return { pdf, filename };
 }
 

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Union
 
-from normalization import normalize_extracted_data
+from normalization import normalize_declaration_field, normalize_extracted_data
 
 from .applicability import determine_rule_applicability
 from .result_schema import (
@@ -32,15 +32,36 @@ from .validators import (
 
 def _normalize_input_if_needed(raw_input: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     data = raw_input or {}
-    # If input already carries normalized entries with canonical fields, preserve them cleanly;
-    # otherwise run normalize_extracted_data while keeping raw/manual metadata intact.
-    already_normalized = any(
-        isinstance(v, dict) and ("parsedDetails" in v or "canonicalUnit" in v)
-        for v in data.values()
-    )
-    if already_normalized:
-        return dict(data)
-    return normalize_extracted_data(data)
+    normalized: Dict[str, Any] = {}
+    base = normalize_extracted_data({})
+
+    for k, default_entry in base.items():
+        if k not in data:
+            normalized[k] = default_entry
+            continue
+        entry = data.get(k)
+        if not isinstance(entry, dict):
+            normalized[k] = normalize_declaration_field(k, {"value": entry, "confidence": 0.9 if entry else 0.0})
+            continue
+
+        is_manual = bool(entry.get("manualOverride") or entry.get("isManualEdit"))
+        details = entry.get("parsedDetails") if isinstance(entry.get("parsedDetails"), dict) else None
+        raw_str = "" if entry.get("value") is None else str(entry.get("value")).strip()
+        details_raw = "" if not details or details.get("rawValue") is None else str(details.get("rawValue")).strip()
+
+        if not is_manual and details is not None and raw_str == details_raw:
+            normalized[k] = dict(entry)
+        else:
+            fresh = normalize_declaration_field(k, entry)
+            # Preserve manual/evidence extras on the entry
+            merged = dict(entry)
+            merged.update(fresh)
+            normalized[k] = merged
+
+    for k, entry in data.items():
+        if k not in normalized and k != "rawOCRText":
+            normalized[k] = normalize_declaration_field(k, entry) if isinstance(entry, dict) else entry
+    return normalized
 
 
 def _evaluate_single_rule(
@@ -59,7 +80,7 @@ def _evaluate_single_rule(
     normalized_value = field_item.get("normalizedValue") if field_item.get("normalizedValue") is not None else raw_value
     confidence = float(field_item.get("confidence") or 0.0)
     rejected_as_noise = bool(field_item.get("rejectedAsNoise"))
-    manual_override = bool(field_item.get("manualOverride"))
+    manual_override = bool(field_item.get("manualOverride") or field_item.get("isManualEdit"))
     source_evidence = field_item.get("evidence") or {
         "imageId": field_item.get("sourceImageId"),
         "imageType": field_item.get("sourceImageType"),
@@ -141,7 +162,7 @@ def _evaluate_single_rule(
             status = "REVIEW"
             manual_req = True
             explanation = f"Declaration detected ({round(confidence * 100)}% OCR confidence) but flagged for manual verification."
-        elif confidence < 0.75:
+        elif not manual_override and confidence < 0.75:
             status = "REVIEW"
             manual_req = True
             explanation = f"Declaration detected but OCR confidence is low ({round(confidence * 100)}%). Manual verification required."

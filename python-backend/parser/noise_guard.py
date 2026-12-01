@@ -10,6 +10,63 @@ from typing import Any, Dict, Optional
 
 VALID_SHORT_BRAND_RE = re.compile(r"^[A-Z0-9][A-Z0-9&]{1,3}$")
 
+COMPLETE_EMAIL_RE = re.compile(r"[a-zA-Z0-9._%+-]{2,}@[a-zA-Z0-9.-]{2,}\.[a-zA-Z]{2,}")
+
+VALID_TWO_CONSONANT_ONSETS = {
+    "bh", "bl", "br", "ch", "cl", "cr", "dh", "dm", "dr", "dw", "fl", "fr",
+    "gh", "gl", "gn", "gr", "jh", "jn", "kh", "kl", "kn", "kr", "kw", "mc",
+    "pf", "ph", "pl", "pr", "ps", "pt", "qu", "rh", "sc", "sh", "sk", "sl",
+    "sm", "sn", "sp", "sr", "st", "sv", "sw", "th", "tr", "ts", "tw", "vr",
+    "vy", "wh", "wr",
+}
+
+VALID_THREE_CONSONANT_ONSETS = {
+    "ksh", "sch", "scr", "shr", "shw", "sph", "spl", "spr", "squ", "str", "thr",
+}
+
+COLOR_OR_CALLOUT_WORDS = {
+    "yellow", "golden", "red", "green", "blue", "white", "black", "orange",
+    "brown", "pink", "purple", "colour", "color", "shade", "farm", "fresh",
+    "pure", "natural", "original", "special", "extra", "super", "best", "fine",
+    "ground", "premium", "classic", "new", "pack",
+}
+
+PRODUCT_COMMODITY_CHECK_RE = re.compile(
+    r"\b(?:salt|oil|rice|atta|flour|butter|soap|cream|powder|biscuits|tea|coffee|milk|water|sugar|dal|masala|jeera|turmeric|soya|chunks|juice|shampoo|toothpaste|detergent|iodised|evaporated|refined|commodity|chilli|chilly|coriander|besan|ghee|paneer|curd|cheese|noodles|ketchup|sauce|pickle|honey|oats|muesli|cornflakes|vermicelli|spices|spice)\b",
+    re.IGNORECASE,
+)
+
+PRODUCT_RECOGNIZED_BRAND_CHECK_RE = re.compile(
+    r"\b(?:tata|amul|aashirvaad|fortune|parle|britannia|haldiram|nestle|dabur|patanjali|nutrela|dmart|d-mart|premia|itc|dettol|colgate|lifebuoy|surf\s*excel|freshglow|saffola|everest|catch|mdh|maggi|sunfeast|kissan)\b",
+    re.IGNORECASE,
+)
+
+
+def has_suspicious_clipped_onset(token: str) -> bool:
+    """
+    Detect left-clipped OCR fragments (e.g. 'LDEN' from 'GOLDEN') that begin with
+    improbable initial consonant clusters while carrying internal vowels.
+    Exempts short vowel-less acronyms (e.g. 'ITC', 'MDH', 'MTR').
+    """
+    letters = re.sub(r"[^a-zA-Z]", "", token or "")
+    if len(letters) < 4:
+        return False
+    lower = letters.lower()
+    if PRODUCT_RECOGNIZED_BRAND_CHECK_RE.fullmatch(lower):
+        return False
+    has_vowel = bool(re.search(r"[aeiouy]", lower))
+    if not has_vowel:
+        return False
+    lead_cons_m = re.match(r"^([bcdfghjklmnpqrstvwxz]{2,})", lower)
+    if not lead_cons_m:
+        return False
+    cluster = lead_cons_m.group(1)
+    if len(cluster) == 2:
+        return cluster not in VALID_TWO_CONSONANT_ONSETS
+    if len(cluster) == 3:
+        return cluster not in VALID_THREE_CONSONANT_ONSETS
+    return True
+
 
 def is_non_price_identifier(num_str: str, context_line: str = "") -> bool:
     """Filter out PIN codes, phone numbers, FSSAI numbers, barcodes, and batch IDs."""
@@ -157,10 +214,18 @@ def assess_declaration_value_quality(
         return {"isValid": True, "needsReview": 0 < conf < 0.75, "reason": None}
 
     if field_key == "consumerCare":
-        has_email = bool(re.search(r"[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}", text, re.IGNORECASE))
+        has_complete_email = bool(COMPLETE_EMAIL_RE.search(text))
+        has_any_at = "@" in text
         has_phone = bool(re.search(r"(?:\d[\s\-().]*){7,}", text))
-        if has_email or has_phone:
+        if has_complete_email or has_phone:
             return {"isValid": True, "needsReview": conf < 0.75, "reason": None}
+        if has_any_at:
+            # Truncated / partial email (e.g., 'care@everest', '@domain.com', 'e@domain.com', 'help@brand.c'):
+            # Reject pure empty punctuation; otherwise keep as uncertain NEEDS_REVIEW rather than fabricating.
+            alnum = re.sub(r"[^a-zA-Z0-9]", "", text)
+            if len(alnum) < 4:
+                return {"isValid": False, "needsReview": False, "reason": "malformed_partial_email"}
+            return {"isValid": True, "needsReview": True, "reason": "partial_or_incomplete_email"}
 
     non_space = re.sub(r"\s+", "", text)
     alnum_count = len(re.findall(r"[a-zA-Z0-9\u0900-\u097F]", non_space))
@@ -184,6 +249,8 @@ def assess_declaration_value_quality(
             return {"isValid": True, "needsReview": conf < 0.75, "reason": None}
         if alpha_count < 3:
             return {"isValid": False, "needsReview": False, "reason": "insufficient_alphabetic_content"}
+        if has_suspicious_clipped_onset(text) and not PRODUCT_RECOGNIZED_BRAND_CHECK_RE.search(text):
+            return {"isValid": False, "needsReview": False, "reason": "suspicious_clipped_ocr_fragment"}
         return {"isValid": True, "needsReview": conf < 0.75, "reason": None}
 
     if field_key == "productName":
@@ -192,7 +259,29 @@ def assess_declaration_value_quality(
         short_frags = [t for t in tokens if len(re.sub(r"[^a-zA-Z]", "", t)) <= 2]
         if len(tokens) >= 4 and len(short_frags) / len(tokens) > 0.50:
             return {"isValid": False, "needsReview": False, "reason": "fragment_dominated"}
-        needs_review = conf < 0.75 or (len(tokens) >= 4 and len(short_frags) >= 2)
+
+        has_comm = bool(PRODUCT_COMMODITY_CHECK_RE.search(text))
+        has_brand = bool(PRODUCT_RECOGNIZED_BRAND_CHECK_RE.search(text))
+        clipped_tokens = [t for t in tokens if has_suspicious_clipped_onset(t)]
+        alpha_words = [re.sub(r"[^a-zA-Z]", "", t).lower() for t in tokens if re.sub(r"[^a-zA-Z]", "", t)]
+        descriptor_only = (
+            not has_comm
+            and not has_brand
+            and len(alpha_words) > 0
+            and all((w in COLOR_OR_CALLOUT_WORDS or has_suspicious_clipped_onset(w)) for w in alpha_words)
+        )
+        if not has_comm and not has_brand and (clipped_tokens or descriptor_only):
+            return {
+                "isValid": False,
+                "needsReview": False,
+                "reason": "suspicious_clipped_ocr_fragment",
+            }
+
+        needs_review = (
+            conf < 0.75
+            or bool(clipped_tokens)
+            or (len(tokens) >= 4 and len(short_frags) >= 2)
+        )
         return {"isValid": True, "needsReview": needs_review, "reason": None}
 
     words = re.findall(r"[a-zA-Z\u0900-\u097F]{3,}", text)

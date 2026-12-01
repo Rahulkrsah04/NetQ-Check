@@ -119,7 +119,7 @@ def validate_phone(raw_value: Optional[str], parsed_details: Optional[Dict[str, 
     details = parsed_details or {}
     if details.get("phone") or details.get("email"):
         return {"isValid": True, "reason": "Consumer care contact helpline number detected"}
-    if re.search(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", text):
+    if re.search(r"[a-zA-Z0-9._%+-]{2,}@[a-zA-Z0-9.-]{2,}\.[a-zA-Z]{2,}", text):
         return {"isValid": True, "reason": "Consumer care contact helpline number detected"}
 
     clean = re.sub(r"[\s\-().:/]", "", text)
@@ -135,6 +135,11 @@ def validate_phone(raw_value: Optional[str], parsed_details: Optional[Dict[str, 
     ):
         return {"isValid": True, "reason": "Consumer care contact helpline number detected"}
 
+    if "@" in text:
+        return {
+            "isValid": False,
+            "reason": "Consumer care contact incomplete: partial or malformed email address without helpline number",
+        }
     return {"isValid": False, "reason": "Consumer care helpline phone number / toll-free 1800 number not detected"}
 
 

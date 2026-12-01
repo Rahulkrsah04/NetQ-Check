@@ -6,6 +6,7 @@ import EvidenceViewer from '../components/evidence/EvidenceViewer';
 import ImageGallery from '../components/evidence/ImageGallery';
 import { DEMO_SCANS, DEMO_EXTRACTED_DATA, DEMO_COMPLIANCE_RESULTS } from '../data/mockData';
 import { generatePDFReport } from '../services/reportService';
+import { buildUnifiedPdfDeclarations } from '../services/reportService';
 import { getAssessmentById, getAssessmentByScanId } from '../services/repositories/assessmentRepository';
 import { getScanById } from '../services/repositories/scanRepository';
 import { getProductById } from '../services/repositories/productRepository';
@@ -104,13 +105,20 @@ export default function ComplianceResult() {
   const scan = isNewScan ? stateData.scan : (sqliteData?.scan || dbScan || demoScan);
   const product = isNewScan ? stateData.product : (sqliteData?.product || dbProduct);
 
-  const extractedData = isNewScan
+  const rawExtractedData = isNewScan
     ? stateData.extractedData
     : (sqliteData?.declarations || dbScan?.normalizedData || DEMO_EXTRACTED_DATA[id] || {});
 
   const complianceResults = isNewScan
     ? (complianceAssessment?.checks || complianceAssessment?.results)
     : (complianceAssessment?.checks || DEMO_COMPLIANCE_RESULTS[id] || []);
+
+  const normalizedAssessmentData = complianceAssessment?.normalizedData || scan?.normalizedData || {};
+  const extractedData = buildUnifiedPdfDeclarations({
+    extractedData: rawExtractedData,
+    normalizedData: normalizedAssessmentData,
+    complianceResults,
+  });
 
   const overallStatus = isNewScan
     ? complianceAssessment?.overallStatus
@@ -193,6 +201,7 @@ export default function ComplianceResult() {
       const filename = await generatePDFReport({
         scan: scan || { scanId: audit.scanId || 'SCAN-' + Date.now() },
         extractedData,
+        normalizedData: normalizedAssessmentData,
         complianceResults,
         summary: complianceAssessment?.summary,
         overallStatus,

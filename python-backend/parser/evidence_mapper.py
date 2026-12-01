@@ -11,25 +11,27 @@ from typing import Any, Callable, Dict, List, Optional, Pattern, Union
 Matcher = Union[Pattern[str], Callable[[str], bool], str]
 
 
-def resolve_field_bbox(
+def resolve_field_evidence(
     lines: Optional[List[Dict[str, Any]]],
     matcher: Matcher,
     multi_line: bool = False,
-) -> Optional[Dict[str, Any]]:
+) -> tuple[Optional[Dict[str, Any]], Optional[float]]:
     """
-    Resolve a union normalized bounding box (0..100%) across Phase 10B.3 OCR lines
-    whose coordinates are already anchored to the original image dimensions.
+    Resolve a union normalized bounding box (0..100%) and mean OCR line confidence
+    across Phase 10B.3 OCR lines whose coordinates are anchored to original dimensions.
+    Returns (bbox_or_none, mean_line_confidence_or_none).
     """
     if not lines:
-        return None
+        return None, None
 
     matched_boxes: List[Dict[str, float]] = []
+    matched_confs: List[float] = []
     for line in lines:
         if not isinstance(line, dict):
             continue
         bbox = line.get("bbox")
         text = (line.get("text") or "").strip()
-        if not bbox or not text:
+        if not text:
             continue
 
         is_match = False
@@ -41,12 +43,17 @@ def resolve_field_bbox(
             is_match = matcher.lower() in text.lower()
 
         if is_match:
-            matched_boxes.append(bbox)
+            if bbox:
+                matched_boxes.append(bbox)
+            line_conf = line.get("confidence")
+            if isinstance(line_conf, (int, float)) and line_conf >= 0.0:
+                matched_confs.append(float(line_conf))
             if not multi_line:
                 break
 
+    mean_conf = round(sum(matched_confs) / len(matched_confs), 4) if matched_confs else None
     if not matched_boxes:
-        return None
+        return None, mean_conf
 
     min_x = min(float(b.get("x", 0.0)) for b in matched_boxes)
     min_y = min(float(b.get("y", 0.0)) for b in matched_boxes)
@@ -56,16 +63,29 @@ def resolve_field_bbox(
     width = round(max(0.0, min(100.0 - min_x, max_x - min_x)), 2)
     height = round(max(0.0, min(100.0 - min_y, max_y - min_y)), 2)
     if width <= 0 or height <= 0:
-        return None
+        return None, mean_conf
 
-    return {
-        "x": round(max(0.0, min_x), 2),
-        "y": round(max(0.0, min_y), 2),
-        "width": width,
-        "height": height,
-        "isRealCoordinate": True,
-        "matchedLineCount": len(matched_boxes),
-    }
+    return (
+        {
+            "x": round(max(0.0, min_x), 2),
+            "y": round(max(0.0, min_y), 2),
+            "width": width,
+            "height": height,
+            "isRealCoordinate": True,
+            "matchedLineCount": len(matched_boxes),
+        },
+        mean_conf,
+    )
+
+
+def resolve_field_bbox(
+    lines: Optional[List[Dict[str, Any]]],
+    matcher: Matcher,
+    multi_line: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """Resolve union normalized bounding box across Phase 10B.3 OCR lines."""
+    bbox, _ = resolve_field_evidence(lines, matcher, multi_line=multi_line)
+    return bbox
 
 
 def build_declaration_record(

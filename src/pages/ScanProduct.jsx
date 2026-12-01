@@ -565,17 +565,24 @@ export default function ScanProduct() {
 
   const handleFieldEdit = (key, val) => {
     const baseField = fusionResult?.unifiedData?.[key] || ocrResult?.extractedData?.[key] || {};
-    const hasText = Boolean(val && val.trim());
+    const trimmed = val && typeof val === 'string' ? val.trim() : '';
+    const hasText = Boolean(trimmed);
     setEditedData(prev => ({
       ...prev,
       [key]: {
         ...baseField,
         originalValue: baseField.originalValue ?? baseField.value ?? null,
         value: val,
+        normalizedValue: hasText ? trimmed : null,
+        parsedDetails: null,
+        canonicalValue: null,
+        canonicalUnit: null,
         confidence: hasText ? Math.max(baseField.confidence || 0.85, 0.85) : 0,
         status: hasText ? 'MANUALLY_VERIFIED' : 'NOT_DETECTED',
+        isManualEdit: hasText,
         manualOverride: hasText,
         rejectedAsNoise: false,
+        rejectionReason: null,
         manualVerificationRequired: !hasText,
       },
     }));
@@ -593,11 +600,15 @@ export default function ScanProduct() {
 
       Object.keys(FIELD_LABELS).forEach(key => {
         const candidate = editedData[key] ?? fused[key] ?? { value: null, confidence: 0 };
+        const isManual = Boolean(candidate.manualOverride || candidate.isManualEdit);
         finalData[key] = {
           ...candidate,
           originalValue: candidate.originalValue ?? candidate.rawValue ?? candidate.value ?? null,
-          normalizedValue: candidate.normalizedValue ?? candidate.value ?? null,
-          isManualEdit: Boolean(candidate.manualOverride || candidate.isManualEdit),
+          normalizedValue: isManual
+            ? (candidate.value ?? null)
+            : (candidate.normalizedValue ?? candidate.value ?? null),
+          isManualEdit: isManual,
+          manualOverride: isManual,
         };
       });
 
@@ -609,6 +620,27 @@ export default function ScanProduct() {
         declarations: mappedWithEvidence,
         productCategory: selectedCategory,
         imageQualityContext,
+      });
+
+      // Sync final normalized declarations from Python compliance back while keeping visual evidence
+      const finalNormalizedDeclarations = {};
+      Object.keys(FIELD_LABELS).forEach(key => {
+        const evalNorm = result?.normalizedData?.[key];
+        const origField = mappedWithEvidence[key] || {};
+        finalNormalizedDeclarations[key] = evalNorm
+          ? {
+              ...origField,
+              ...evalNorm,
+              evidence: origField.evidence || evalNorm.evidence || null,
+              boundingBox: origField.boundingBox || evalNorm.boundingBox || null,
+              imageRegion: origField.imageRegion || evalNorm.imageRegion || origField.boundingBox || null,
+              sourceImageId: origField.sourceImageId || evalNorm.sourceImageId || null,
+              sourceImageType: origField.sourceImageType || evalNorm.sourceImageType || null,
+              originalValue: origField.originalValue ?? evalNorm.originalValue ?? null,
+              isManualEdit: Boolean(origField.isManualEdit || evalNorm.manualOverride),
+              manualOverride: Boolean(origField.manualOverride || evalNorm.manualOverride),
+            }
+          : origField;
       });
 
       if (fusionResult?.hasConflicts) {
@@ -640,12 +672,12 @@ export default function ScanProduct() {
 
       const productPayload = {
         productId,
-        productName: finalData.productName?.value || 'New Packaged Commodity',
-        name: finalData.productName?.value || 'New Packaged Commodity',
+        productName: finalNormalizedDeclarations.productName?.normalizedValue || finalNormalizedDeclarations.productName?.value || 'New Packaged Commodity',
+        name: finalNormalizedDeclarations.productName?.normalizedValue || finalNormalizedDeclarations.productName?.value || 'New Packaged Commodity',
         category: selectedCategory,
         categoryId: selectedCategory,
-        manufacturer: finalData.manufacturer?.value || 'Unknown Manufacturer',
-        brand: finalData.brand?.value || finalData.productName?.value?.split(' ')[0] || 'Generic',
+        manufacturer: finalNormalizedDeclarations.manufacturer?.normalizedValue || finalNormalizedDeclarations.manufacturer?.value || 'Unknown Manufacturer',
+        brand: finalNormalizedDeclarations.brand?.normalizedValue || finalNormalizedDeclarations.brand?.value || null,
       };
 
       const scanPayload = {
@@ -656,7 +688,7 @@ export default function ScanProduct() {
         scannedById: user?.id || user?.uid || null,
         rawOcrText: combinedRawText || ocrResult?.rawText || '',
         rawOcrData: { text: combinedRawText || ocrResult?.rawText || 'Multi-Image Fusion OCR' },
-        normalizedData: mappedWithEvidence,
+        normalizedData: finalNormalizedDeclarations,
       };
 
       const assessmentPayload = {
@@ -675,7 +707,7 @@ export default function ScanProduct() {
         scan: scanPayload,
         product: productPayload,
         images: labelImages,
-        declarations: mappedWithEvidence,
+        declarations: finalNormalizedDeclarations,
         assessment: assessmentPayload,
         actor: {
           userId: user?.id || user?.uid || null,

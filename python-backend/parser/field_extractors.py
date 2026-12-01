@@ -456,7 +456,12 @@ def extract_consumer_care(text: str) -> Dict[str, Any]:
         text,
         re.IGNORECASE,
     )
-    email_m = re.search(r"(?:e-?mail\s*[:\-]?\s*)?([a-z0-9._%+-]+@[a-z0-9.-]+\.\s*[a-z]{2,})", text, re.IGNORECASE)
+    email_m = re.search(r"(?:e-?mail\s*[:\-]?\s*)?([a-z0-9._%+-]{2,}@[a-z0-9.-]{2,}\.\s*[a-z]{2,})", text, re.IGNORECASE)
+    partial_email_m = re.search(
+        r"(?:(?:consumer|customer|helpline|care|feedback|e-?mail)\s*[:\-]?\s*)([a-z0-9._%+-]*@[a-z0-9.-]{2,}(?:\.[a-z]*)?)",
+        text,
+        re.IGNORECASE,
+    )
 
     phone_raw = None
     if direct_m and re.match(r"^[+\d]", direct_m.group(1).strip()):
@@ -467,21 +472,45 @@ def extract_consumer_care(text: str) -> Dict[str, Any]:
         phone_raw = labeled_phone_m.group(1).strip()
 
     email_raw = None
+    email_is_partial = False
     if email_m:
         email_raw = re.sub(r"\s+", "", email_m.group(1)).strip()
     elif direct_m and "@" in direct_m.group(1):
-        email_raw = direct_m.group(1).strip()
+        cand_at = direct_m.group(1).strip()
+        if re.match(r"^[a-z0-9._%+-]{2,}@[a-z0-9.-]{2,}\.[a-z]{2,}$", cand_at, re.IGNORECASE):
+            email_raw = cand_at
+        else:
+            email_raw = cand_at
+            email_is_partial = True
+    elif partial_email_m:
+        email_raw = re.sub(r"\s+", "", partial_email_m.group(1)).strip()
+        email_is_partial = True
 
     if phone_raw and email_raw:
         combined = f"{phone_raw} | {email_raw}"
-        return {"value": combined, "originalValue": combined, "confidence": 0.90}
-    if direct_m and direct_m.group(1):
+        return {
+            "value": combined,
+            "originalValue": combined,
+            "confidence": 0.70 if email_is_partial else 0.90,
+            "manualVerificationRequired": email_is_partial,
+        }
+    if direct_m and direct_m.group(1) and not email_is_partial:
         return {"value": direct_m.group(1).strip(), "originalValue": direct_m.group(0).strip(), "confidence": 0.88}
     if phone_raw:
         orig = toll_m.group(0).strip() if toll_m else (labeled_phone_m.group(0).strip() if labeled_phone_m else phone_raw)
         return {"value": phone_raw, "originalValue": orig, "confidence": 0.88}
     if email_raw:
-        return {"value": email_raw, "originalValue": email_m.group(0).strip(), "confidence": 0.85}
+        orig = (
+            email_m.group(0).strip()
+            if email_m
+            else (partial_email_m.group(0).strip() if partial_email_m else email_raw)
+        )
+        return {
+            "value": email_raw,
+            "originalValue": orig,
+            "confidence": 0.55 if email_is_partial else 0.85,
+            "manualVerificationRequired": email_is_partial,
+        }
 
     care_block = re.search(
         r"(?:consumer|customer)\s*care\s*(?:details|cell|desk|executive)?\s*[:\-]?\s*([^\n]+(?:\n[^\n]+){0,2})",
@@ -650,7 +679,12 @@ def extract_product_name_and_brand(text: str) -> Dict[str, Dict[str, Any]]:
         has_comm = bool(COMMODITY_KEYWORD_RE.search(best["name"]))
         has_brand = bool(RECOGNIZED_BRAND_RE.search(best["name"]))
         words = [w for w in best["name"].split() if w]
-        is_title_case = 2 <= len(words) <= 5 and all(re.match(r"^[A-Z][a-zA-Z0-9&'.-]{2,}$", w) for w in words)
+        has_lowercase_words = any(re.search(r"[a-z]", w) for w in words)
+        is_title_case = (
+            2 <= len(words) <= 5
+            and has_lowercase_words
+            and all(re.match(r"^[A-Z][a-zA-Z0-9&'.-]{2,}$", w) for w in words)
+        )
 
         if has_comm or has_brand or (is_title_case and best["score"] >= 55):
             name_check = assess_declaration_value_quality("productName", best["name"], best["confidence"])

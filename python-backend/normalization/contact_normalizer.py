@@ -7,7 +7,7 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Optional
 
-EMAIL_RE = re.compile(r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}")
+EMAIL_RE = re.compile(r"[a-zA-Z0-9._%+-]{2,}@[a-zA-Z0-9.-]{2,}\.[a-zA-Z]{2,}")
 PHONE_RE = re.compile(r"(?:1[89]00[-\s]?\d{3,4}[-\s]?\d{3,4})|(?:\+91[-\s]?)?[6-9]\d{9}")
 PIN_RE = re.compile(r"\b(\d{3})\s?(\d{3})\b")
 
@@ -66,13 +66,15 @@ def normalize_consumer_care(raw_value: Optional[str]) -> Dict[str, Any]:
 
     cleaned_fallback = re.sub(r"\s+", " ", text).strip()
     normalized_val = " | ".join(parts) if parts else cleaned_fallback
+    partial_email = ("@" in text) and (len(emails) == 0)
 
     return {
-        "valid": bool(emails or phones or re.search(r"[a-zA-Z]{3,}", cleaned_fallback)),
+        "valid": bool(emails or phones or (not partial_email and re.search(r"[a-zA-Z]{3,}", cleaned_fallback))),
         "rawValue": text,
         "normalizedValue": normalized_val,
         "emails": emails,
         "phones": phones,
         "phone": phones[0] if phones else None,
         "email": emails[0] if emails else None,
+        "partialEmail": partial_email,
     }
