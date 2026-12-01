@@ -6,6 +6,8 @@
 
 A full-stack compliance inspection web application for screening packaged commodity labels against the **Legal Metrology (Packaged Commodities) Rules, 2011** (India).
 
+**Official Live Website:** https://netq-check.onrender.com/ *(Hosted on Render; `https://rahulkrsah04.github.io/NetQ-Check/` redirects here. Initial Render Free wake-up may take 20–50 seconds after idle sleep.)*
+
 ---
 
 ## Key Features
@@ -140,6 +142,7 @@ The repository provides a single multi-stage [Dockerfile](Dockerfile) that build
 
 ### Render Deployment Notes
 
+- **Official Live Deployment:** [https://netq-check.onrender.com/](https://netq-check.onrender.com/) (GitHub Pages at `https://rahulkrsah04.github.io/NetQ-Check/` serves only a lightweight redirect notice forwarding to Render).
 - **Free Plan (`$0/month`):** Deploy directly from `Dockerfile` on branch `deploy/render-production` (`--workers 1 --threads 2`, `OMP_THREAD_LIMIT=1`). Free web services spin down after inactivity and use ephemeral local storage (SQLite DB and uploaded images reset on container sleep or redeploy).
 - **Starter Plan (`render.yaml` Blueprint):** Configures a `1 GB` Render Persistent Disk mounted at `/var/data` (`NETQ_DB_PATH` and `NETQ_UPLOADS_DIR`) so inspection history and uploaded images persist across restarts and redeployments.
 
