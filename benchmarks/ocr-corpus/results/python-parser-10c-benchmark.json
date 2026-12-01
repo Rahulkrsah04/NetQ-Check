@@ -1,0 +1,202 @@
+{
+  "phase": "10C",
+  "preliminary": true,
+  "note": "Preliminary 6-image evaluation combining Phase 10B.3 OCR and Phase 10C Python declaration parser.",
+  "imagesEvaluated": 6,
+  "perImage": [
+    {
+      "imageId": "IMG-BENCH-001-F",
+      "productGroupId": "PRD-BENCH-001",
+      "ocrStatus": 200,
+      "appliedRotation": 0,
+      "extractedFieldsCount": 1,
+      "extracted": {
+        "productName": {
+          "value": null,
+          "status": "REJECTED_NOISE",
+          "confidence": 0.0,
+          "manualVerificationRequired": false,
+          "hasBbox": false
+        },
+        "netQuantity": {
+          "value": "200 g",
+          "status": "NEEDS_REVIEW",
+          "confidence": 0.85,
+          "manualVerificationRequired": true,
+          "hasBbox": true
+        }
+      }
+    },
+    {
+      "imageId": "IMG-BENCH-001-B_90",
+      "productGroupId": "PRD-BENCH-001",
+      "ocrStatus": 200,
+      "appliedRotation": 90,
+      "extractedFieldsCount": 2,
+      "extracted": {
+        "netQuantity": {
+          "value": "200 g",
+          "status": "DETECTED",
+          "confidence": 0.95,
+          "manualVerificationRequired": false,
+          "hasBbox": true
+        },
+        "manufacturer": {
+          "value": null,
+          "status": "REJECTED_NOISE",
+          "confidence": 0.0,
+          "manualVerificationRequired": false,
+          "hasBbox": false
+        },
+        "consumerCare": {
+          "value": "suggestion@dmartindia.com",
+          "status": "DETECTED",
+          "confidence": 0.85,
+          "manualVerificationRequired": false,
+          "hasBbox": true
+        }
+      }
+    },
+    {
+      "imageId": "IMG-BENCH-002-F_90",
+      "productGroupId": "PRD-BENCH-002",
+      "ocrStatus": 200,
+      "appliedRotation": 0,
+      "extractedFieldsCount": 0,
+      "extracted": {}
+    },
+    {
+      "imageId": "IMG-BENCH-002-B",
+      "productGroupId": "PRD-BENCH-002",
+      "ocrStatus": 200,
+      "appliedRotation": 0,
+      "extractedFieldsCount": 1,
+      "extracted": {
+        "manufacturer": {
+          "value": null,
+          "status": "REJECTED_NOISE",
+          "confidence": 0.0,
+          "manualVerificationRequired": false,
+          "hasBbox": false
+        },
+        "consumerCare": {
+          "value": "Tcare@everestspices.com",
+          "status": "DETECTED",
+          "confidence": 0.85,
+          "manualVerificationRequired": false,
+          "hasBbox": true
+        }
+      }
+    },
+    {
+      "imageId": "IMG-BENCH-003-F_180",
+      "productGroupId": "PRD-BENCH-003",
+      "ocrStatus": 200,
+      "appliedRotation": 180,
+      "extractedFieldsCount": 0,
+      "extracted": {}
+    },
+    {
+      "imageId": "IMG-BENCH-003-B_180",
+      "productGroupId": "PRD-BENCH-003",
+      "ocrStatus": 200,
+      "appliedRotation": 180,
+      "extractedFieldsCount": 4,
+      "extracted": {
+        "productName": {
+          "value": "Nutrela Soya",
+          "status": "NEEDS_REVIEW",
+          "confidence": 0.8,
+          "manualVerificationRequired": true,
+          "hasBbox": true
+        },
+        "brand": {
+          "value": "Nutrela",
+          "status": "NEEDS_REVIEW",
+          "confidence": 0.75,
+          "manualVerificationRequired": true,
+          "hasBbox": true
+        },
+        "manufacturer": {
+          "value": "Patanjali Foods Limited,",
+          "status": "DETECTED",
+          "confidence": 0.88,
+          "manualVerificationRequired": false,
+          "hasBbox": true
+        },
+        "consumerCare": {
+          "value": "18001804109",
+          "status": "DETECTED",
+          "confidence": 0.88,
+          "manualVerificationRequired": false,
+          "hasBbox": true
+        }
+      }
+    }
+  ],
+  "perProductFusion": [
+    {
+      "productGroupId": "PRD-BENCH-001",
+      "hasConflicts": false,
+      "conflicts": [],
+      "unifiedFields": {
+        "netQuantity": {
+          "value": "200 g",
+          "status": "DETECTED",
+          "sourceImageId": "IMG-BENCH-001-B_90",
+          "manualVerificationRequired": false
+        },
+        "consumerCare": {
+          "value": "suggestion@dmartindia.com",
+          "status": "DETECTED",
+          "sourceImageId": "IMG-BENCH-001-B_90",
+          "manualVerificationRequired": false
+        }
+      }
+    },
+    {
+      "productGroupId": "PRD-BENCH-002",
+      "hasConflicts": false,
+      "conflicts": [],
+      "unifiedFields": {
+        "consumerCare": {
+          "value": "Tcare@everestspices.com",
+          "status": "DETECTED",
+          "sourceImageId": "IMG-BENCH-002-B",
+          "manualVerificationRequired": false
+        }
+      }
+    },
+    {
+      "productGroupId": "PRD-BENCH-003",
+      "hasConflicts": false,
+      "conflicts": [],
+      "unifiedFields": {
+        "productName": {
+          "value": "Nutrela Soya",
+          "status": "NEEDS_REVIEW",
+          "sourceImageId": "IMG-BENCH-003-B_180",
+          "manualVerificationRequired": true
+        },
+        "brand": {
+          "value": "Nutrela",
+          "status": "NEEDS_REVIEW",
+          "sourceImageId": "IMG-BENCH-003-B_180",
+          "manualVerificationRequired": true
+        },
+        "manufacturer": {
+          "value": "Patanjali Foods Limited,",
+          "status": "DETECTED",
+          "sourceImageId": "IMG-BENCH-003-B_180",
+          "manualVerificationRequired": false
+        },
+        "consumerCare": {
+          "value": "18001804109",
+          "status": "DETECTED",
+          "sourceImageId": "IMG-BENCH-003-B_180",
+          "manualVerificationRequired": false
+        }
+      }
+    }
+  ]
+}

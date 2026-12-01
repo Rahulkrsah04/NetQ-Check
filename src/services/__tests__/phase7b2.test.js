@@ -122,11 +122,12 @@ export async function runPhase7B2Tests() {
     assert(!landing.includes('jspdf'), 'LandingPage does not import jspdf');
   });
 
-  test('Dashboard is lazy-loaded and remains the sole consumer of recharts', () => {
+  test('Dashboard is lazy-loaded and recharts is not leaked into entry or dashboard bundles', () => {
     const app = fs.readFileSync(path.join(projectRoot, 'src/App.jsx'), 'utf8');
     assert(app.includes("const Dashboard = lazy(() => import('./pages/Dashboard'))"), 'Dashboard is lazy loaded');
+    assert(!app.includes("from 'recharts'"), 'App.jsx does not import recharts');
     const dashboard = fs.readFileSync(path.join(projectRoot, 'src/pages/Dashboard.jsx'), 'utf8');
-    assert(dashboard.includes("from 'recharts'"), 'Dashboard imports recharts');
+    assert(!dashboard.includes("from 'recharts'"), 'Dashboard no longer bundles decorative recharts');
   });
 
   test('ScanProduct is lazy-loaded and remains the sole consumer of react-dropzone via UploadBox', () => {

@@ -1,0 +1,194 @@
+// ============================================================
+// NetQ Check — Phase 10E: Python OCR Pipeline Client Tests
+// Verifies orchestration (/ocr/health -> /ocr/extract -> /ocr/parse -> /ocr/normalize),
+// zero duplicate /preprocess calls, multi-image IDs, conflict mapping, and explicit errors.
+// ============================================================
+
+import assert from 'node:assert/strict';
+import { runPythonOcrPipeline } from '../ocr/pythonOcrPipelineService.js';
+import { PythonBackendError } from '../imageProcessing/pythonPreprocessService.js';
+import { resolvePersistentImageUrl } from '../evidence/imageLifecycleStore.js';
+import { resolveDeclarationDisplayState } from '../inspection/dataFusionService.js';
+
+let passed = 0;
+let failed = 0;
+
+async function test(name, fn) {
+  try {
+    await fn();
+    console.log(`  ✓ PASS: ${name}`);
+    passed++;
+  } catch (err) {
+    console.error(`  ✗ FAIL: ${name}\n    ${err.message}`);
+    failed++;
+  }
+}
+
+const originalFetch = globalThis.fetch;
+
+console.log('\n--- Running Phase 10E Python OCR Pipeline Tests ---');
+
+await test('1. Orchestrates health, extract, parse, and normalize without /preprocess', async () => {
+  const calledUrls = [];
+  globalThis.fetch = async (url, init) => {
+    calledUrls.push(url);
+    if (url.endsWith('/ocr/health')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ status: 'ok', tesseract_installed: true, tesseract_version: '5.5.3' }),
+      };
+    }
+    if (url.endsWith('/ocr/extract')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          raw_text: 'Nutrela Soya\nNet Qty: 200 g',
+          lines: [{ text: 'Net Qty: 200 g', bbox: { x: 10, y: 20, width: 30, height: 5 } }],
+          confidence: 0.72,
+          processing_time_ms: 450,
+          image_metadata: {
+            opencvVersion: '5.1.0',
+            originalWidth: 450,
+            originalHeight: 600,
+            processedWidth: 900,
+            processedHeight: 1200,
+            pipeline: ['upscale_cubic', 'grayscale'],
+            orientation: { appliedRotation: 180 },
+          },
+        }),
+      };
+    }
+    if (url.endsWith('/ocr/parse')) {
+      const body = JSON.parse(init.body);
+      assert.equal(body.images.length, 2);
+      assert.equal(body.images[0].source_image_id, 'IMG-F');
+      assert.equal(body.images[1].source_image_type, 'Back Label');
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          hasConflicts: false,
+          conflicts: [],
+          rejectedCandidates: [],
+          unifiedData: {
+            netQuantity: {
+              value: '200 g',
+              originalValue: 'Net Qty: 200 g',
+              confidence: 0.95,
+              status: 'DETECTED',
+              sourceImageId: 'IMG-B',
+              sourceImageType: 'Back Label',
+              boundingBox: { x: 10, y: 20, width: 30, height: 5, isRealCoordinate: true },
+              manualVerificationRequired: false,
+              rejectedAsNoise: false,
+            },
+          },
+        }),
+      };
+    }
+    if (url.endsWith('/ocr/normalize')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          success: true,
+          normalized: {
+            netQuantity: {
+              key: 'netQuantity',
+              value: '200 g',
+              normalizedValue: '200 g',
+              canonicalValue: 200,
+              canonicalUnit: 'g',
+              originalValue: 'Net Qty: 200 g',
+              confidence: 0.95,
+              status: 'DETECTED',
+              sourceImageId: 'IMG-B',
+              sourceImageType: 'Back Label',
+              boundingBox: { x: 10, y: 20, width: 30, height: 5, isRealCoordinate: true },
+              manualVerificationRequired: false,
+              rejectedAsNoise: false,
+            },
+          },
+        }),
+      };
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  const mockImages = [
+    { imageId: 'IMG-F', imageType: 'Front Label', fileName: 'front.webp', file: new Blob(['f'], { type: 'image/webp' }) },
+    { imageId: 'IMG-B', imageType: 'Back Label', fileName: 'back.webp', file: new Blob(['b'], { type: 'image/webp' }) },
+  ];
+
+  const result = await runPythonOcrPipeline(mockImages);
+  assert.equal(calledUrls.some((u) => u.endsWith('/preprocess')), false);
+  assert.equal(result.fusionResult.unifiedData.netQuantity.normalizedValue, '200 g');
+  assert.equal(result.fusionResult.unifiedData.netQuantity.sourceImageId, 'IMG-B');
+  assert.equal(result.preprocessReport.length, 2);
+});
+
+await test('2. Throws explicit PythonBackendError when Flask is unreachable (no silent JS fallback)', async () => {
+  globalThis.fetch = async () => {
+    throw new TypeError('Failed to fetch');
+  };
+  const mockImages = [
+    { imageId: 'IMG-1', imageType: 'Front Label', fileName: 'a.webp', file: new Blob(['x'], { type: 'image/webp' }) },
+  ];
+  await assert.rejects(
+    () => runPythonOcrPipeline(mockImages),
+    (err) => err instanceof PythonBackendError && err.code === 'PYTHON_BACKEND_UNAVAILABLE'
+  );
+});
+
+await test('3. Throws explicit error when Tesseract is unavailable on backend (503)', async () => {
+  globalThis.fetch = async () => ({
+    ok: false,
+    status: 503,
+    json: async () => ({ status: 'unavailable', tesseract_installed: false, error: 'Tesseract missing' }),
+  });
+  const mockImages = [
+    { imageId: 'IMG-1', imageType: 'Front Label', fileName: 'a.webp', file: new Blob(['x'], { type: 'image/webp' }) },
+  ];
+  await assert.rejects(
+    () => runPythonOcrPipeline(mockImages),
+    (err) => err instanceof PythonBackendError && err.code === 'PYTHON_OCR_UNAVAILABLE'
+  );
+});
+
+await test('4. resolvePersistentImageUrl avoids stale blob URLs after reload and uses persisted fallback', async () => {
+  const resolved = resolvePersistentImageUrl({
+    imageId: 'IMG-UNREGISTERED',
+    candidateUrl: 'blob:http://127.0.0.1:5173/dead-uuid',
+    fallbackUrl: 'data:image/jpeg;base64,/9j/4AAQ',
+  });
+  assert.equal(resolved, 'data:image/jpeg;base64,/9j/4AAQ');
+});
+
+await test('5. resolveDeclarationDisplayState separates DETECTED, NEEDS_REVIEW, NOT_DETECTED, REJECTED_NOISE, and MANUALLY_VERIFIED', async () => {
+  const highOcr = resolveDeclarationDisplayState({ value: 'Patanjali Foods Limited', confidence: 0.92 }, null);
+  assert.equal(highOcr.verificationStatus, 'DETECTED');
+
+  const reviewOcr = resolveDeclarationDisplayState({ value: 'Nutrela Soya', confidence: 0.80, manualVerificationRequired: true }, null);
+  assert.equal(reviewOcr.verificationStatus, 'NEEDS_REVIEW');
+
+  const missing = resolveDeclarationDisplayState({ value: null, confidence: 0 }, null);
+  assert.equal(missing.verificationStatus, 'NOT_DETECTED');
+
+  const rejected = resolveDeclarationDisplayState({ value: null, confidence: 0, rejectedAsNoise: true }, null);
+  assert.equal(rejected.verificationStatus, 'REJECTED_NOISE');
+
+  const manual = resolveDeclarationDisplayState(
+    { value: null, confidence: 0, originalValue: null },
+    { value: '200 g', confidence: 0.85, manualOverride: true, manualVerificationRequired: false }
+  );
+  assert.equal(manual.verificationStatus, 'MANUALLY_VERIFIED');
+});
+
+globalThis.fetch = originalFetch;
+
+console.log(`Phase 10E Results: ${passed}/${passed + failed} Passed`);
+if (failed > 0) process.exit(1);

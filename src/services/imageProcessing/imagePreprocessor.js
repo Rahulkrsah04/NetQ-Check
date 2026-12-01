@@ -255,6 +255,35 @@ export function evaluateOcrSharpenRetry(originalResult, retryResult) {
 }
 
 /**
+ * Determines whether a secondary sharpened OCR retry pass should execute for a real image.
+ * - Never runs on demo presets, failed results, or results that already early-stopped with full confidence.
+ * - Unsharpened fallback results retry on blur, low confidence, or missing critical declarations.
+ * - Already-sharpened results still allow the alternative grayscale + adaptive contrast + 0.85 sharpen
+ *   retry when blurry or low-confidence AND critical declarations remain missing.
+ * @param {{ ocrResult: Object|null, isBlurry?: boolean, isDemoPreset?: boolean }} params
+ * @returns {boolean}
+ */
+export function shouldRunSharpenRetry({ ocrResult, isBlurry = false, isDemoPreset = false } = {}) {
+  if (isDemoPreset || !ocrResult?.success || ocrResult.earlyStopped === true) {
+    return false;
+  }
+
+  const extracted = ocrResult.extractedData || {};
+  const criticalMissing =
+    !extracted.mrp?.value ||
+    !extracted.netQuantity?.value ||
+    !extracted.manufacturer?.value;
+  const lowConfidence = (extracted.productName?.confidence ?? 1) < 0.65;
+
+  const alreadySharpened = Boolean(ocrResult.isSharpened || ocrResult.metadata?.isSharpened);
+  if (!alreadySharpened) {
+    return Boolean(isBlurry || lowConfidence || criticalMissing);
+  }
+
+  return Boolean((isBlurry || lowConfidence) && criticalMissing);
+}
+
+/**
  * Preprocesses an image using HTML5 Canvas to improve OCR readability
  * Non-destructive: preserves original image reference, generates processed Blob for OCR.
  * @param {File|Blob|string|Object} originalImage - Original image input
@@ -703,58 +732,223 @@ async function imageDataToPngBlob(width, height, data) {
 }
 
 /**
+ * Creates a per-image OCR variant session that decodes the source image at most once,
+ * caches the sharpened pixel buffer per orientation, and generates contrast variants
+ * lazily on demand without mutating shared buffers.
+ * Call `dispose()` in a finally block to release decoded images and buffers.
+ * @param {File|Blob|string} originalImage
+ * @param {Object} [sessionOptions={}]
+ */
+export function createOcrVariantSession(originalImage, sessionOptions = {}) {
+  const {
+    minDimension: defaultMinDim = 2048,
+    maxDimension: defaultMaxDim = 2500,
+    _loadImage = null,
+    _renderBase = null,
+    _toBlob = null,
+  } = sessionOptions;
+
+  const isBrowser =
+    typeof window !== 'undefined' &&
+    typeof document !== 'undefined' &&
+    typeof document.createElement === 'function';
+  const isRealBlobOrFile = typeof Blob !== 'undefined' && originalImage instanceof Blob;
+  const isImageUrl =
+    typeof originalImage === 'string' &&
+    (originalImage.startsWith('data:') || originalImage.startsWith('blob:') || originalImage.startsWith('http'));
+  const hasTestHooks = typeof _loadImage === 'function' && typeof _renderBase === 'function';
+  const isSupported = hasTestHooks || (isBrowser && (isRealBlobOrFile || isImageUrl));
+
+  let disposed = false;
+  let decodedImage = null;
+  let decodePromise = null;
+  let sharpenedCache = new Map();
+
+  const stats = {
+    decodeCount: 0,
+    sharpenCount: 0,
+    generatedVariants: [],
+    disposed: false,
+  };
+
+  async function ensureDecoded() {
+    if (disposed) {
+      throw new Error('OCR variant session has been disposed');
+    }
+    if (decodedImage) return decodedImage;
+    if (decodePromise) return decodePromise;
+
+    const loader = _loadImage || loadImageIntoCanvasSource;
+    decodePromise = Promise.resolve()
+      .then(() => loader(originalImage))
+      .then((img) => {
+        if (disposed) {
+          return null;
+        }
+        decodedImage = img;
+        stats.decodeCount++;
+        decodePromise = null;
+        return img;
+      })
+      .catch((err) => {
+        decodePromise = null;
+        throw err;
+      });
+
+    return decodePromise;
+  }
+
+  async function getSharpenedForOrientation(normDeg, minDim, maxDim) {
+    if (disposed) {
+      throw new Error('OCR variant session has been disposed');
+    }
+    if (sharpenedCache.has(normDeg)) {
+      return sharpenedCache.get(normDeg);
+    }
+
+    const img = await ensureDecoded();
+    if (!img || disposed) {
+      return null;
+    }
+
+    let width;
+    let height;
+    let originalDimensions;
+    let baseImageData;
+
+    if (typeof _renderBase === 'function') {
+      const rendered = await _renderBase(img, normDeg, minDim, maxDim);
+      width = rendered.width;
+      height = rendered.height;
+      originalDimensions = rendered.originalDimensions || { width, height };
+      baseImageData = rendered.imageData;
+    } else {
+      const drawn = drawRotatedAndScaledToCanvas(img, normDeg, minDim, maxDim);
+      width = drawn.width;
+      height = drawn.height;
+      originalDimensions = drawn.originalDimensions;
+      baseImageData = drawn.ctx.getImageData(0, 0, width, height);
+    }
+
+    const sharpened = applyUnsharpMask(baseImageData, 0.70);
+    stats.sharpenCount++;
+
+    const entry = { sharpened, width, height, originalDimensions };
+    if (!disposed) {
+      sharpenedCache.set(normDeg, entry);
+    }
+    return entry;
+  }
+
+  async function encodeVariant(width, height, data) {
+    if (typeof _toBlob === 'function') {
+      return _toBlob(width, height, data);
+    }
+    return imageDataToPngBlob(width, height, data);
+  }
+
+  return {
+    async getVariants(requestOptions = {}) {
+      const {
+        rotationDegrees = 0,
+        minDimension = defaultMinDim,
+        maxDimension = defaultMaxDim,
+        variants = ['sharpenedColor', 'localContrastMax', 'localContrastInv'],
+      } = requestOptions;
+
+      if (!isSupported || disposed) {
+        return { isGenerated: false, variants: {}, dimensions: { width: 0, height: 0 }, appliedRotation: 0 };
+      }
+
+      const normDeg = ((rotationDegrees % 360) + 360) % 360;
+
+      try {
+        const entry = await getSharpenedForOrientation(normDeg, minDimension, maxDimension);
+        if (!entry || disposed) {
+          return { isGenerated: false, variants: {}, dimensions: { width: 0, height: 0 }, appliedRotation: 0 };
+        }
+
+        const { sharpened, width, height, originalDimensions } = entry;
+        const blobs = {};
+
+        if (variants.includes('sharpenedColor')) {
+          blobs.sharpenedColor = await encodeVariant(width, height, sharpened.data);
+          stats.generatedVariants.push(`sharpenedColor@${normDeg}`);
+        }
+        if (variants.includes('localContrastMax')) {
+          const maxNorm = applyLocalContrastNormalization(sharpened, 28, 'max');
+          blobs.localContrastMax = await encodeVariant(width, height, maxNorm.data);
+          stats.generatedVariants.push(`localContrastMax@${normDeg}`);
+        }
+        if (variants.includes('localContrastInv')) {
+          const invNorm = applyLocalContrastNormalization(sharpened, 28, 'min_inv');
+          blobs.localContrastInv = await encodeVariant(width, height, invNorm.data);
+          stats.generatedVariants.push(`localContrastInv@${normDeg}`);
+        }
+
+        return {
+          isGenerated: true,
+          variants: blobs,
+          dimensions: { width, height },
+          originalDimensions,
+          appliedRotation: normDeg,
+        };
+      } catch (err) {
+        console.warn('OCR variant generation fallback:', err.message);
+        return { isGenerated: false, variants: {}, dimensions: { width: 0, height: 0 }, appliedRotation: 0 };
+      }
+    },
+
+    retainOnlyOrientation(winningDegrees = 0) {
+      if (disposed || !sharpenedCache) return;
+      const keepDeg = ((winningDegrees % 360) + 360) % 360;
+      for (const key of sharpenedCache.keys()) {
+        if (key !== keepDeg) {
+          sharpenedCache.delete(key);
+        }
+      }
+    },
+
+    getStats() {
+      return {
+        decodeCount: stats.decodeCount,
+        sharpenCount: stats.sharpenCount,
+        generatedVariants: [...stats.generatedVariants],
+        cachedOrientations: sharpenedCache ? Array.from(sharpenedCache.keys()) : [],
+        hasDecodedImage: Boolean(decodedImage),
+        disposed,
+      };
+    },
+
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      stats.disposed = true;
+      decodedImage = null;
+      decodePromise = null;
+      if (sharpenedCache) {
+        sharpenedCache.clear();
+        sharpenedCache = null;
+      }
+    },
+  };
+}
+
+/**
  * Generates OCR-ready image variants in browser Canvas (upscaled sharpened color,
  * local-contrast max-RGB for dark text on orange/colored labels, and local-contrast inverted
  * for white text on dark/colored panels) at a specified rotation angle.
+ * Preserved for backwards-compatible single-call consumers.
  * @param {File|Blob|string} originalImage
  * @param {Object} [options={}]
  * @returns {Promise<Object>}
  */
 export async function generateOcrVariants(originalImage, options = {}) {
-  const {
-    rotationDegrees = 0,
-    minDimension = 2048,
-    maxDimension = 2500,
-    variants = ['sharpenedColor', 'localContrastMax', 'localContrastInv'],
-  } = options;
-
-  const isBrowser = typeof window !== 'undefined' && typeof document !== 'undefined' && typeof document.createElement === 'function';
-  const isRealBlobOrFile = typeof Blob !== 'undefined' && originalImage instanceof Blob;
-  const isImageUrl = typeof originalImage === 'string' && (originalImage.startsWith('data:') || originalImage.startsWith('blob:') || originalImage.startsWith('http'));
-
-  if (!isBrowser || (!isRealBlobOrFile && !isImageUrl)) {
-    return { isGenerated: false, variants: {}, dimensions: { width: 0, height: 0 }, appliedRotation: 0 };
-  }
-
+  const session = createOcrVariantSession(originalImage, options);
   try {
-    const img = await loadImageIntoCanvasSource(originalImage);
-    const { ctx, width, height, originalDimensions } = drawRotatedAndScaledToCanvas(img, rotationDegrees, minDimension, maxDimension);
-    const baseImageData = ctx.getImageData(0, 0, width, height);
-    const sharpened = applyUnsharpMask(baseImageData, 0.70);
-
-    const blobs = {};
-    if (variants.includes('sharpenedColor')) {
-      blobs.sharpenedColor = await imageDataToPngBlob(width, height, sharpened.data);
-    }
-    if (variants.includes('localContrastMax')) {
-      const maxNorm = applyLocalContrastNormalization(sharpened, 28, 'max');
-      blobs.localContrastMax = await imageDataToPngBlob(width, height, maxNorm.data);
-    }
-    if (variants.includes('localContrastInv')) {
-      const invNorm = applyLocalContrastNormalization(sharpened, 28, 'min_inv');
-      blobs.localContrastInv = await imageDataToPngBlob(width, height, invNorm.data);
-    }
-
-    return {
-      isGenerated: true,
-      variants: blobs,
-      dimensions: { width, height },
-      originalDimensions,
-      appliedRotation: ((rotationDegrees % 360) + 360) % 360,
-    };
-  } catch (err) {
-    console.warn('OCR variant generation fallback:', err.message);
-    return { isGenerated: false, variants: {}, dimensions: { width: 0, height: 0 }, appliedRotation: 0 };
+    return await session.getVariants(options);
+  } finally {
+    session.dispose();
   }
 }
 

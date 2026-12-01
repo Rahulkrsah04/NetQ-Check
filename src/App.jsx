@@ -2,6 +2,7 @@ import { lazy } from 'react';
 import { HashRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { Toaster } from 'react-hot-toast';
 import { AuthProvider } from './contexts/AuthContext';
+import { ThemeProvider } from './contexts/ThemeContext';
 import { PublicLayout, DashboardLayout } from './layouts/AppLayouts';
 import ProtectedRoute from './components/auth/ProtectedRoute';
 import ErrorBoundary from './components/error/ErrorBoundary';
@@ -25,8 +26,9 @@ const Settings = lazy(() => import('./pages/Settings'));
 
 export default function App() {
   return (
-    <AuthProvider>
-      <Router>
+    <ThemeProvider>
+      <AuthProvider>
+        <Router>
         <ErrorBoundary name="RootApplicationBoundary" title="NetQ Check Encountered an Unexpected Error">
           <Routes>
             {/* Public Routes */}
@@ -71,21 +73,23 @@ export default function App() {
           toastOptions={{
             duration: 3500,
             style: {
-              background: '#0F172A',
-              color: '#fff',
-              borderRadius: '10px',
+              background: 'var(--bg-card)',
+              color: 'var(--text-primary)',
+              border: '1px solid var(--color-border)',
+              borderRadius: '8px',
               fontSize: '13px',
               fontFamily: 'Inter, sans-serif',
             },
             success: {
-              iconTheme: { primary: '#0F766E', secondary: '#fff' },
+              iconTheme: { primary: '#0F766E', secondary: '#FFFFFF' },
             },
             error: {
-              iconTheme: { primary: '#DC2626', secondary: '#fff' },
+              iconTheme: { primary: '#DC2626', secondary: '#FFFFFF' },
             },
           }}
         />
       </Router>
     </AuthProvider>
+  </ThemeProvider>
   );
 }

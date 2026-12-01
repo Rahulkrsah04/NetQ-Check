@@ -1,0 +1,41 @@
+NetQ Check — Initial OCR Benchmark Image Inventory
+Dataset: 3 products / 6 label-side images
+Format: WEBP (lossless conversion from uploaded JPG originals)
+Note: Original JPG uploads are not modified. No rotation, crop, or enhancement was applied.
+Hashes below are SHA-256 of the converted WEBP files.
+
+PRD-BENCH-001 | D-Mart Premia Jeera | Front
+  File: PRD-BENCH-001/1000346904.webp
+  Source: 1000346904.jpg
+  Dimensions: 1152x1536
+  SHA-256: ced6514308316bee58cbb095c6ba9fd0568cffb06747896ce54ba70b86e837a7
+
+PRD-BENCH-001 | D-Mart Premia Jeera | Back
+  File: PRD-BENCH-001/1000346905.webp
+  Source: 1000346905.jpg
+  Dimensions: 1536x1152
+  SHA-256: ecc9340690743ad9bd3dcdb31e66e830ba42e73ca7de7e6414ce730c5567bf74
+
+PRD-BENCH-002 | Everest Turmeric Powder | Front
+  File: PRD-BENCH-002/1000346906.webp
+  Source: 1000346906.jpg
+  Dimensions: 1536x1152
+  SHA-256: 8447ee5fec23d51d3b2dd93c7467bf0620ee77a7436235461eec4d9187d02ece
+
+PRD-BENCH-002 | Everest Turmeric Powder | Back
+  File: PRD-BENCH-002/1000346907.webp
+  Source: 1000346907.jpg
+  Dimensions: 1152x1536
+  SHA-256: 199eba62ab16f3ead5db470be1948762d3882b416408761b433127245f01b124
+
+PRD-BENCH-003 | Nutrela Soya Chunks | Front
+  File: PRD-BENCH-003/1000346908.webp
+  Source: 1000346908.jpg
+  Dimensions: 1152x1536
+  SHA-256: 784edb2189bafc13f49e3216d6b2ae868239d0d7c13d56f20d657c105b9cedf3
+
+PRD-BENCH-003 | Nutrela Soya Chunks | Back
+  File: PRD-BENCH-003/1000346909.webp
+  Source: 1000346909.jpg
+  Dimensions: 1152x1536
+  SHA-256: 03ff05218b5331b02344aa5ba50fe023c3558ed417b43a62723238dfc70dfa51

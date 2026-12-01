@@ -1,4 +1,4 @@
-// ============================================================
+﻿// ============================================================
 // NetQ Check — Statutory Audit Trail Log Viewer
 // Full system audit log viewing & filtering for ADMIN and SUPERVISOR roles
 // ============================================================
@@ -38,17 +38,17 @@ export default function AuditLogPage() {
       {/* Header */}
       <div className="page-header">
         <div>
-          <div className="text-xs font-semibold text-teal-700 uppercase tracking-wider mb-0.5">
+          <div className="text-xs font-semibold text-[#0F766E] dark:text-[#2DD4BF] uppercase tracking-wider mb-0.5">
             Security & Statutory Compliance
           </div>
           <h1 className="page-title flex items-center gap-2">
-            <ScrollText className="w-6 h-6 text-teal-700" />
+            <ScrollText className="w-6 h-6 text-[#0F766E] dark:text-[#2DD4BF]" />
             Audit Trail Logs
           </h1>
           <p className="page-desc">Immutable statutory activity logs for system operations and inspector actions</p>
         </div>
-        <div className="bg-teal-50 border border-teal-200 text-teal-900 font-mono text-xs px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1.5">
-          <ShieldCheck className="w-4 h-4 text-teal-700" />
+        <div className="bg-[var(--bg-elevated)] border border-[var(--color-border)] text-[var(--text-primary)] font-mono text-xs px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1.5">
+          <ShieldCheck className="w-4 h-4 text-[#0F766E] dark:text-[#2DD4BF]" />
           {logs.length} Total Audit Record(s)
         </div>
       </div>
@@ -57,7 +57,7 @@ export default function AuditLogPage() {
       <div className="card p-4 space-y-3">
         <div className="flex flex-col md:flex-row gap-3 items-stretch md:items-center justify-between">
           <div className="relative flex-1">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <Search className="w-4 h-4 text-[var(--text-secondary)] absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               type="text"
               placeholder="Search by Audit ID, User, Action or Entity ID..."
@@ -71,7 +71,7 @@ export default function AuditLogPage() {
             <select
               value={selectedAction}
               onChange={(e) => setSelectedAction(e.target.value)}
-              className="form-input text-xs font-medium text-slate-700 py-1.5"
+              className="form-input text-xs font-medium text-[var(--text-primary)] py-1.5"
             >
               <option value="ALL">All Actions</option>
               {ACTIONS.filter(a => a !== 'ALL').map(act => (
@@ -82,7 +82,7 @@ export default function AuditLogPage() {
             <select
               value={selectedEntityType}
               onChange={(e) => setSelectedEntityType(e.target.value)}
-              className="form-input text-xs font-medium text-slate-700 py-1.5"
+              className="form-input text-xs font-medium text-[var(--text-primary)] py-1.5"
             >
               <option value="ALL">All Entity Types</option>
               <option value="USER">USER</option>
@@ -100,9 +100,9 @@ export default function AuditLogPage() {
       <div className="card">
         {logs.length === 0 ? (
           <div className="text-center py-12">
-            <ScrollText className="w-10 h-10 text-slate-300 mx-auto mb-3" />
-            <h3 className="font-semibold text-slate-800 text-base">No Audit Records Found</h3>
-            <p className="text-slate-500 text-xs mt-1">No log entries matched your filter parameters.</p>
+            <ScrollText className="w-10 h-10 text-[var(--text-secondary)]/50 mx-auto mb-3" />
+            <h3 className="font-semibold text-[var(--text-primary)] text-base">No Audit Records Found</h3>
+            <p className="text-[var(--text-secondary)] text-xs mt-1">No log entries matched your filter parameters.</p>
           </div>
         ) : (
           <div className="overflow-x-auto -mx-6 px-6">
@@ -120,32 +120,32 @@ export default function AuditLogPage() {
               </thead>
               <tbody>
                 {logs.map((log) => (
-                  <tr key={log.auditId} className="hover:bg-slate-50/70">
-                    <td className="font-mono text-teal-800 font-bold text-[11px]">{log.auditId}</td>
-                    <td className="text-slate-600 font-mono text-[11px]">
+                  <tr key={log.auditId} className="hover:bg-[var(--bg-elevated)]/60">
+                    <td className="font-mono text-[var(--text-primary)] font-bold text-[11px]">{log.auditId}</td>
+                    <td className="text-[var(--text-secondary)] font-mono text-[11px]">
                       {format(new Date(log.timestamp), 'dd MMM yyyy, HH:mm:ss')}
                     </td>
                     <td>
-                      <div className="font-bold text-slate-900">{log.userName}</div>
-                      <div className="text-[10px] text-teal-700 font-semibold">{log.userRole}</div>
+                      <div className="font-bold text-[var(--text-primary)]">{log.userName}</div>
+                      <div className="text-[10px] text-[var(--text-secondary)] font-semibold">{log.userRole}</div>
                     </td>
                     <td>
                       <span className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold border ${
-                        log.action.includes('CREATED') || log.action === 'LOGIN' ? 'bg-teal-50 text-teal-800 border-teal-200' :
-                        log.action.includes('LOGOUT') ? 'bg-slate-100 text-slate-700 border-slate-200' :
-                        'bg-blue-50 text-blue-800 border-blue-200'
+                        log.action.includes('CREATED') || log.action === 'LOGIN' ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60' :
+                        log.action.includes('LOGOUT') ? 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--color-border)]' :
+                        'bg-[#0F766E]/10 dark:bg-[#0F766E]/25 text-[var(--text-primary)] border-[#0F766E]/30 dark:border-[#2DD4BF]/35'
                       }`}>
                         {log.action}
                       </span>
                     </td>
                     <td>
-                      <span className="font-mono font-semibold text-slate-700">{log.entityType}</span>
+                      <span className="font-mono font-semibold text-[var(--text-primary)]">{log.entityType}</span>
                     </td>
                     <td>
-                      <span className="font-mono text-slate-600 text-[11px]">{log.entityId}</span>
+                      <span className="font-mono text-[var(--text-secondary)] text-[11px]">{log.entityId}</span>
                     </td>
                     <td>
-                      <pre className="text-[10px] font-mono text-slate-600 bg-slate-50 p-1.5 rounded border border-slate-200 max-w-[260px] truncate">
+                      <pre className="text-[10px] font-mono text-[var(--text-secondary)] bg-[var(--bg-main)] p-1.5 rounded border border-[var(--color-border)] max-w-[260px] truncate">
                         {JSON.stringify(log.metadata)}
                       </pre>
                     </td>

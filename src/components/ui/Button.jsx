@@ -26,8 +26,8 @@ const Button = forwardRef(function Button(
     outline: 'btn-outline-primary',
     danger: 'btn-danger',
     success: 'btn-success',
-    ghost: 'btn inline-flex items-center gap-2 text-gray-600 hover:text-navy hover:bg-gray-100',
-    link: 'btn inline-flex items-center gap-2 text-primary hover:underline p-0 shadow-none',
+    ghost: 'btn inline-flex items-center gap-2 text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]',
+    link: 'btn inline-flex items-center gap-2 text-[#0F766E] dark:text-[#2DD4BF] hover:underline p-0 shadow-none',
   };
   const sizeClasses = {
     sm: 'btn-sm',

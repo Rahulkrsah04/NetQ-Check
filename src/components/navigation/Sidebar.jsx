@@ -34,23 +34,23 @@ export default function Sidebar({ mobileOpen = false, onClose = () => {} }) {
       {/* Mobile Backdrop */}
       {mobileOpen && (
         <div
-          className="fixed inset-0 bg-navy/70 backdrop-blur-xs z-40 lg:hidden"
+          className="fixed inset-0 bg-[#142B3B]/60 backdrop-blur-xs z-40 lg:hidden"
           onClick={onClose}
         />
       )}
 
       <aside
-        className={`fixed left-0 top-0 h-screen w-64 bg-navy flex flex-col z-50 transition-transform duration-200 ease-in-out ${
+        className={`fixed left-0 top-0 h-screen w-64 bg-[var(--bg-card)] border-r border-[var(--color-border)] flex flex-col z-50 transition-transform duration-200 ease-in-out ${
           mobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
         }`}
       >
         {/* Logo */}
-        <div className="flex items-center justify-between px-5 h-16 border-b border-white/10 flex-shrink-0">
-          <Logo size="md" light={true} showTagline={true} />
+        <div className="flex items-center justify-between px-5 h-16 border-b border-[var(--color-border)] flex-shrink-0">
+          <Logo size="md" showTagline={true} />
           {/* Close button for mobile */}
           <button
             onClick={onClose}
-            className="lg:hidden text-white/60 hover:text-white p-1"
+            className="lg:hidden text-[var(--text-secondary)] hover:text-[var(--text-primary)] p-1"
             aria-label="Close menu"
           >
             <X className="w-5 h-5" />
@@ -58,7 +58,7 @@ export default function Sidebar({ mobileOpen = false, onClose = () => {} }) {
         </div>
 
         {/* Navigation */}
-        <nav className="flex-1 px-3 py-4 space-y-0.5 overflow-y-auto">
+        <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
           {navItems.map(item => (
             <NavLink
               key={item.to}
@@ -66,10 +66,10 @@ export default function Sidebar({ mobileOpen = false, onClose = () => {} }) {
               onClick={onClose}
               id={`sidebar-${item.label.toLowerCase().replace(/\s+/g, '-')}`}
               className={({ isActive }) =>
-                `flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-150 ${
+                `flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors duration-150 ${
                   isActive
-                    ? 'bg-primary text-white shadow-sm'
-                    : 'text-white/60 hover:bg-white/10 hover:text-white'
+                    ? 'bg-[#0F766E]/10 dark:bg-[#0F766E]/25 text-[#0F766E] dark:text-[#2DD4BF] border border-[#0F766E]/25 font-semibold'
+                    : 'text-[var(--text-secondary)] border border-transparent hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
                 }`
               }
             >
@@ -80,22 +80,22 @@ export default function Sidebar({ mobileOpen = false, onClose = () => {} }) {
         </nav>
 
         {/* User Profile Footer */}
-        <div className="px-3 pb-4 flex-shrink-0 border-t border-white/10 pt-3">
-          <div className="flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-white/10 transition-colors">
-            <div className="w-8 h-8 rounded-full bg-primary/20 flex items-center justify-center flex-shrink-0">
-              <span className="text-primary font-bold text-xs">
+        <div className="px-3 pb-4 flex-shrink-0 border-t border-[var(--color-border)] pt-3">
+          <div className="flex items-center gap-2.5 px-3 py-2 rounded-lg hover:bg-[var(--bg-elevated)] transition-colors">
+            <div className="w-8 h-8 rounded-full bg-[#0F766E]/15 border border-[#0F766E]/35 flex items-center justify-center flex-shrink-0">
+              <span className="text-[#0F766E] dark:text-[#2DD4BF] font-bold text-xs">
                 {user?.displayName?.charAt(0) || 'U'}
               </span>
             </div>
             <div className="flex-1 min-w-0">
-              <div className="text-white text-xs font-semibold truncate">{user?.displayName || 'User'}</div>
-              <div className="text-white/40 text-[10px] truncate">{user?.email || ''}</div>
+              <div className="text-[var(--text-primary)] text-xs font-semibold truncate">{user?.displayName || 'User'}</div>
+              <div className="text-[var(--text-secondary)] text-[10px] truncate">{user?.email || ''}</div>
             </div>
           </div>
           <button
             onClick={handleLogout}
             id="sidebar-logout-btn"
-            className="flex items-center gap-2 w-full px-3 py-2 rounded-lg text-sm text-white/50 hover:text-white/80 hover:bg-white/10 transition-all mt-1"
+            className="flex items-center gap-2 w-full px-3 py-2 rounded-lg text-sm text-[var(--text-secondary)] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-all mt-1"
           >
             <LogOut className="w-4 h-4" />
             Sign Out

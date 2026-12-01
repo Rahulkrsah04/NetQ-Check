@@ -12,15 +12,15 @@ export default function ImageGallery({ images = [], onRemove, onReplace, onRotat
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between flex-wrap gap-2">
-        <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-          <Layers className="w-4 h-4 text-teal-700" />
+        <h3 className="text-sm font-bold text-[var(--text-primary)] flex items-center gap-2">
+          <Layers className="w-4 h-4 text-[#0F766E] dark:text-[#2DD4BF]" />
           Product Label Image Gallery ({images.length})
         </h3>
 
         {onAddMore && (
           <button
             onClick={onAddMore}
-            className="btn btn-secondary btn-sm text-xs text-teal-700 font-semibold"
+            className="btn btn-secondary btn-sm text-xs text-[var(--text-primary)] font-semibold"
           >
             + Add Label Image
           </button>
@@ -28,9 +28,9 @@ export default function ImageGallery({ images = [], onRemove, onReplace, onRotat
       </div>
 
       {images.length === 0 ? (
-        <div className="p-8 border-2 border-dashed border-slate-200 dark:border-slate-800 rounded-xl text-center">
-          <Camera className="w-10 h-10 text-slate-300 mx-auto mb-2" />
-          <p className="text-xs text-slate-500">No label images uploaded yet.</p>
+        <div className="p-8 border-2 border-dashed border-[var(--color-border)] rounded-lg text-center bg-[var(--bg-secondary)]">
+          <Camera className="w-10 h-10 text-[var(--text-secondary)]/50 mx-auto mb-2" />
+          <p className="text-xs text-[var(--text-secondary)]">No label images uploaded yet.</p>
         </div>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -42,7 +42,7 @@ export default function ImageGallery({ images = [], onRemove, onReplace, onRotat
             return (
               <div
                 key={img.imageId || idx}
-                className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700/60 rounded-xl p-3 flex flex-col justify-between shadow-xs hover:shadow-md transition-all group"
+                className="bg-[var(--bg-card)] border border-[var(--color-border)] rounded-lg p-3 flex flex-col justify-between hover:border-[#0F766E] transition-colors group"
               >
                 <div>
                   {/* Thumbnail Container */}
@@ -93,23 +93,23 @@ export default function ImageGallery({ images = [], onRemove, onReplace, onRotat
 
                   {/* Metadata & Status */}
                   <div className="space-y-1 text-xs">
-                    <div className="font-bold text-slate-900 dark:text-white truncate">
+                    <div className="font-bold text-[var(--text-primary)] truncate">
                       {img.fileName || `Label #${idx + 1}`}
                     </div>
 
                     <div className="flex items-center justify-between text-[11px] pt-1">
-                      <span className="text-slate-500">Quality Score:</span>
+                      <span className="text-[var(--text-secondary)]">Quality Score:</span>
                       <span className={`font-semibold ${
-                        qualityScore >= 80 ? 'text-teal-700' : qualityScore >= 60 ? 'text-amber-600' : 'text-red-600'
+                        qualityScore >= 80 ? 'text-emerald-700 dark:text-emerald-300' : qualityScore >= 60 ? 'text-amber-700 dark:text-amber-300' : 'text-red-700 dark:text-red-300'
                       }`}>
                         {qualityText} ({qualityScore}%)
                       </span>
                     </div>
 
                     <div className="flex items-center justify-between text-[11px]">
-                      <span className="text-slate-500">Barcode / QR:</span>
+                      <span className="text-[var(--text-secondary)]">Barcode / QR:</span>
                       <span className={`font-semibold flex items-center gap-1 ${
-                        barcodeDetected ? 'text-teal-700' : 'text-slate-400'
+                        barcodeDetected ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)]'
                       }`}>
                         <QrCode className="w-3 h-3" />
                         {barcodeDetected ? img.barcodeResult.type || 'Detected' : 'None'}

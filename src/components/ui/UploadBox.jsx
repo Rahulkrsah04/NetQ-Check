@@ -35,21 +35,21 @@ export function UploadBox({ onFileSelect, preview, onClear, error }) {
 
   if (preview) {
     return (
-      <div className="relative rounded-xl overflow-hidden border border-border">
+      <div className="relative rounded-lg overflow-hidden border border-[var(--color-border)] bg-[var(--bg-secondary)]">
         <img
           src={preview}
           alt="Product label preview"
-          className="w-full h-64 object-contain bg-gray-50"
+          className="w-full h-64 object-contain bg-[var(--bg-secondary)]"
         />
         <button
           onClick={onClear}
-          className="absolute top-2 right-2 w-8 h-8 bg-white rounded-full shadow-card flex items-center justify-center hover:bg-red-50 transition-colors"
+          className="absolute top-2 right-2 w-8 h-8 bg-[var(--bg-card)] border border-[var(--color-border)] rounded-full shadow-card flex items-center justify-center hover:bg-red-50 dark:hover:bg-red-950/50 transition-colors"
           title="Remove image"
         >
-          <X className="w-4 h-4 text-gray-600" />
+          <X className="w-4 h-4 text-[var(--text-primary)]" />
         </button>
-        <div className="absolute bottom-0 left-0 right-0 bg-navy/80 text-white text-xs px-3 py-2 flex items-center gap-2">
-          <Image className="w-3.5 h-3.5 text-primary" />
+        <div className="absolute bottom-0 left-0 right-0 bg-[var(--bg-card)]/95 text-[var(--text-primary)] text-xs px-3 py-2 flex items-center gap-2 border-t border-[var(--color-border)]">
+          <Image className="w-3.5 h-3.5 text-[#0F766E] dark:text-[#2DD4BF]" />
           <span>Image ready for analysis</span>
         </div>
       </div>
@@ -60,24 +60,24 @@ export function UploadBox({ onFileSelect, preview, onClear, error }) {
     <div>
       <div
         {...getRootProps()}
-        className={`upload-zone ${isDragActive ? 'drag-active' : ''} ${displayError ? 'border-error bg-red-50/30' : ''}`}
+        className={`upload-zone ${isDragActive ? 'drag-active' : ''} ${displayError ? 'border-red-500 bg-red-50 dark:bg-red-950/20' : ''}`}
       >
         <input {...getInputProps()} id="file-upload" />
         <div className="flex flex-col items-center gap-3">
-          <div className={`w-14 h-14 rounded-2xl flex items-center justify-center ${isDragActive ? 'bg-primary/10' : 'bg-gray-100'}`}>
+          <div className={`w-14 h-14 rounded-lg flex items-center justify-center ${isDragActive ? 'bg-[#0F766E]/15' : 'bg-[var(--bg-elevated)]'}`}>
             {isDragActive ? (
-              <Upload className="w-7 h-7 text-primary" />
+              <Upload className="w-7 h-7 text-[#0F766E] dark:text-[#2DD4BF]" />
             ) : (
-              <Image className="w-7 h-7 text-gray-400" />
+              <Image className="w-7 h-7 text-[var(--text-secondary)]" />
             )}
           </div>
           <div>
-            <p className="font-semibold text-navy text-sm">
+            <p className="font-semibold text-[var(--text-primary)] text-sm">
               {isDragActive ? 'Drop image here' : 'Drag & drop product label image'}
             </p>
-            <p className="text-xs text-gray-500 mt-1">or <span className="text-primary font-medium cursor-pointer">browse from device</span></p>
+            <p className="text-xs text-[var(--text-secondary)] mt-1">or <span className="text-[#0F766E] dark:text-[#2DD4BF] underline font-medium cursor-pointer">browse from device</span></p>
           </div>
-          <div className="flex gap-2 text-xs text-gray-400">
+          <div className="flex gap-2 text-xs text-[var(--text-secondary)]">
             <span className="tag">PNG</span>
             <span className="tag">JPG</span>
             <span className="tag">JPEG</span>
@@ -88,7 +88,7 @@ export function UploadBox({ onFileSelect, preview, onClear, error }) {
       </div>
 
       {displayError && (
-        <div className="flex items-center gap-2 mt-2.5 p-2.5 bg-red-50 border border-red-100 rounded-lg text-xs text-error font-medium">
+        <div className="flex items-center gap-2 mt-2.5 p-2.5 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/60 rounded-lg text-xs text-red-700 dark:text-red-300 font-medium">
           <AlertCircle className="w-4 h-4 flex-shrink-0" />
           <span>{displayError}</span>
         </div>
@@ -111,14 +111,14 @@ export function CaptureBox({ onFileSelect }) {
       htmlFor="camera-capture"
       className="upload-zone flex flex-col items-center gap-3 cursor-pointer"
     >
-      <div className="w-14 h-14 rounded-2xl bg-navy/10 flex items-center justify-center">
-        <Camera className="w-7 h-7 text-navy" />
+      <div className="w-14 h-14 rounded-lg bg-[var(--bg-elevated)] border border-[var(--color-border)] flex items-center justify-center">
+        <Camera className="w-7 h-7 text-[#0F766E] dark:text-[#2DD4BF]" />
       </div>
       <div>
-        <p className="font-semibold text-navy text-sm">Capture Label</p>
-        <p className="text-xs text-gray-500 mt-1">Use device camera to photograph label</p>
+        <p className="font-semibold text-[var(--text-primary)] text-sm">Capture Label</p>
+        <p className="text-xs text-[var(--text-secondary)] mt-1">Use device camera to photograph label</p>
       </div>
-      <p className="text-xs text-gray-400 text-center">
+      <p className="text-xs text-[var(--text-secondary)] text-center">
         Point camera at the label in good lighting for best results
       </p>
       <input

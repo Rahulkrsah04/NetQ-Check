@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>NetQ Check — Browser OCR Benchmark Runner</title>
+    <style>
+      body { font-family: system-ui, -apple-system, sans-serif; max-width: 1100px; margin: 24px auto; padding: 0 16px; color: #0f172a; background: #f8fafc; }
+      .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+      .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+      button, a.btn { background: #0f766e; color: #fff; border: none; border-radius: 6px; padding: 9px 14px; font-size: 14px; font-weight: 600; cursor: pointer; text-decoration: none; }
+      button:disabled { opacity: 0.5; cursor: not-allowed; }
+      .secondary { background: #334155; }
+      pre, textarea { width: 100%; font-family: ui-monospace, Consolas, monospace; font-size: 12px; background: #0f172a; color: #e2e8f0; border-radius: 8px; padding: 12px; box-sizing: border-box; overflow: auto; }
+      textarea { min-height: 220px; }
+      #status { font-weight: 600; color: #0f766e; }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h1>NetQ Check — Browser OCR Benchmark Runner</h1>
+      <p>Evaluates the production browser OCR pipeline (<code>analyzeImageQuality</code>, <code>processImage</code>, sharpen retry, and <code>fuseMultiImageScan</code>) against <code>benchmarks/ocr-corpus/ground-truth.draft.json</code>.</p>
+      <div class="row">
+        <button id="run-btn">Run Baseline OCR Benchmark</button>
+        <a id="download-json" class="btn secondary" style="display:none">Download JSON Result</a>
+        <a id="download-md" class="btn secondary" style="display:none">Download Markdown Summary</a>
+        <span id="status">Idle — ready to run</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Execution Log</h2>
+      <pre id="log-output" style="max-height: 220px;"></pre>
+    </div>
+
+    <div class="card">
+      <h2>Markdown Summary</h2>
+      <pre id="md-output" style="max-height: 360px;"></pre>
+    </div>
+
+    <div class="card">
+      <h2>Machine-Readable JSON Result</h2>
+      <textarea id="json-output" readonly></textarea>
+    </div>
+
+    <script type="module" src="./runner.js"></script>
+  </body>
+</html>

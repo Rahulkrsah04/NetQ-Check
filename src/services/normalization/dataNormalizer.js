@@ -214,6 +214,11 @@ export function normalizeExtractedData(extractedData = {}) {
       parsedDetails,
       confidence,
       imageRegion: item?.imageRegion || null,
+      manualVerificationRequired: Boolean(item?.manualVerificationRequired),
+      rejectedAsNoise: Boolean(item?.rejectedAsNoise),
+      originalValue: item?.originalValue ?? rawVal,
+      sourceImageId: item?.sourceImageId || null,
+      sourceImageType: item?.sourceImageType || null,
     };
   }
 

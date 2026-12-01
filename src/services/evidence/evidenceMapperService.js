@@ -3,6 +3,8 @@
 // Links extracted declarations to bounding boxes and computes evidence coverage
 // ============================================================
 
+import { resolvePersistentImageUrl } from './imageLifecycleStore.js';
+
 /**
  * Bounding Box Coordinates (percentages relative to image width/height)
  */
@@ -48,16 +50,22 @@ export function attachVisualEvidence(extractedFields = {}, images = []) {
 
     // Genuine bounding box is preserved if detected; undetected or unmatched fields have null
     const realBox = (isDetected && hasRealBox) ? valObj.boundingBox : null;
+    const resolvedImageId = matchedImage?.imageId || valObj.sourceImageId || 'IMG-01';
+    const durableImageUrl = resolvePersistentImageUrl({
+      imageId: resolvedImageId,
+      candidateUrl: matchedImage?.previewDataUrl || matchedImage?.url || matchedImage?.preview || null,
+      fallbackUrl: matchedImage?.previewDataUrl || null,
+    });
 
     mapped[fieldKey] = {
       ...valObj,
       boundingBox: realBox,
       imageRegion: realBox,
       evidence: {
-        imageId: matchedImage?.imageId || valObj.sourceImageId || 'IMG-01',
+        imageId: resolvedImageId,
         imageType: matchedImage?.imageType || valObj.sourceImageType || 'Front Label',
         sourceLabel: matchedImage?.fileName || matchedImage?.imageType || valObj.sourceImageType || 'Front Label',
-        imageUrl: matchedImage?.url || matchedImage?.preview || null,
+        imageUrl: durableImageUrl,
         boundingBox: realBox,
         imageRegion: realBox,
         confidence: valObj.confidence || 0.90,

@@ -8,6 +8,17 @@
     <meta name="keywords" content="NetQ Check, package compliance, legal metrology, label verification, OCR inspection" />
     <meta name="author" content="NetQ Check" />
     <title>NetQ Check — Scan. Verify. Comply.</title>
+    <script>
+      (function () {
+        try {
+          var saved = localStorage.getItem('netq_theme');
+          var prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+          var isDark = saved === 'dark' || (saved !== 'light' && prefersDark);
+          document.documentElement.classList.toggle('dark', isDark);
+          document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
+        } catch (e) {}
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet" />

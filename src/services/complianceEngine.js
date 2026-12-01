@@ -34,6 +34,7 @@ export function runComplianceCheck(inputData, categoryParam = 'GENERAL_PACKAGED'
   let scanId = options.scanId || 'SCAN-' + Date.now();
   let userId = options.userId || 'INSPECTOR-01';
   let ruleSetVersion = options.ruleSetVersion || RULE_SET_VERSION;
+  let imageQualityContext = options.imageQualityContext || null;
 
   if (inputData && typeof inputData === 'object' && inputData.extractedData) {
     extractedData = inputData.extractedData;
@@ -41,6 +42,7 @@ export function runComplianceCheck(inputData, categoryParam = 'GENERAL_PACKAGED'
     scanId = inputData.scanId || scanId;
     userId = inputData.userId || userId;
     ruleSetVersion = inputData.ruleSetVersion || ruleSetVersion;
+    imageQualityContext = inputData.imageQualityContext || imageQualityContext;
   }
 
   // 1. Resolve Category
@@ -64,7 +66,7 @@ export function runComplianceCheck(inputData, categoryParam = 'GENERAL_PACKAGED'
 
   // 5. Evaluate Rules
   const checks = ruleSet.map(rule => {
-    return evaluateSingleRequirement(rule, category, normalizedData, evidenceMap);
+    return evaluateSingleRequirement(rule, category, normalizedData, evidenceMap, imageQualityContext);
   });
 
   // 6. Calculate Summary & Smart Issues Classification
@@ -108,7 +110,7 @@ export function runComplianceCheck(inputData, categoryParam = 'GENERAL_PACKAGED'
 /**
  * Evaluate a single rule requirement against category and normalized data
  */
-function evaluateSingleRequirement(rule, category, normalizedData, evidenceMap) {
+function evaluateSingleRequirement(rule, category, normalizedData, evidenceMap, imageQualityContext = null) {
   // Determine applicability
   const applicability = determineRuleApplicability(rule, category, normalizedData);
   const evidence = evidenceMap[rule.dataKey] || null;
@@ -170,11 +172,22 @@ function evaluateSingleRequirement(rule, category, normalizedData, evidenceMap) 
   let status = 'PASS';
   let reason = validationResult.reason;
   let manualVerificationRequired = false;
+  let unreadableDueToQuality = false;
+
+  const isUndetected = rawValue === null || rawValue === undefined || String(rawValue).trim() === '';
+  const hasInsufficientQuality = Boolean(imageQualityContext?.hasInsufficientQuality);
 
   if (!validationResult.isValid) {
     if (applicability.isMandatory || rule.requirementType === 'MANDATORY') {
-      status = 'FAIL';
-      reason = validationResult.reason;
+      if (isUndetected && hasInsufficientQuality) {
+        status = 'REVIEW';
+        manualVerificationRequired = true;
+        unreadableDueToQuality = true;
+        reason = 'Declaration not detected, but uploaded image quality is insufficient (blurry or poor quality). Manual verification or a clearer photograph is required.';
+      } else {
+        status = 'FAIL';
+        reason = validationResult.reason;
+      }
     } else {
       status = 'NOT_DETECTED';
       reason = `Optional declaration not detected (${validationResult.reason})`;
@@ -185,6 +198,10 @@ function evaluateSingleRequirement(rule, category, normalizedData, evidenceMap) 
       status = 'REVIEW';
       manualVerificationRequired = true;
       reason = validationResult.reason;
+    } else if (fieldItem?.manualVerificationRequired) {
+      status = 'REVIEW';
+      manualVerificationRequired = true;
+      reason = `Declaration detected (${Math.round(confidence * 100)}% OCR confidence) but flagged for manual verification.`;
     } else if (confidence < 0.75) {
       status = 'REVIEW';
       manualVerificationRequired = true;
@@ -218,6 +235,7 @@ function evaluateSingleRequirement(rule, category, normalizedData, evidenceMap) 
     confidence,
     confidenceLevel,
     manualVerificationRequired,
+    unreadableDueToQuality,
     evidence,
     dataKey: rule.dataKey,
   };

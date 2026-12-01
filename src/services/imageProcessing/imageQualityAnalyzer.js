@@ -287,12 +287,15 @@ export function calculateCompositeQuality(dimensions, luminanceStats, blurStats)
   }
 
   const primaryWarning = warnings.length > 0 ? warnings[0] : null;
+  const uniqueWarnings = Array.from(new Set(warnings));
 
   return {
     quality,
     score: totalScore,
     flags,
     warning: primaryWarning,
+    primaryWarning,
+    warnings: uniqueWarnings,
     metrics: {
       resolution: `${dimensions.width}x${dimensions.height}`,
       brightness: `${Math.round((meanLuminance / 255) * 100)}%`,
@@ -352,11 +355,15 @@ export async function analyzeImageQuality(imageInput) {
       quality = 'ACCEPTABLE';
     }
 
+    const warnings = warning ? [warning] : [];
+
     return {
       quality,
       score,
       flags,
       warning,
+      primaryWarning: warning,
+      warnings,
       metrics: {
         resolution: score >= 80 ? 'High (1920x1080+)' : score >= 60 ? 'Medium (1280x720)' : 'Low (<800x600)',
         brightness: '78%',
@@ -437,6 +444,8 @@ export async function analyzeImageQuality(imageInput) {
       score: 75,
       flags: ['Standard resolution'],
       warning: null,
+      primaryWarning: null,
+      warnings: [],
       metrics: {
         resolution: 'Unavailable',
         brightness: 'N/A',
@@ -448,4 +457,124 @@ export async function analyzeImageQuality(imageInput) {
       },
     };
   }
+}
+
+const DEFAULT_CRITICAL_FIELDS = [
+  'productName',
+  'netQuantity',
+  'mrp',
+  'manufacturer',
+  'manufactureDate',
+  'consumerCare',
+];
+
+/**
+ * Checks whether an image record or QualityAnalysisResult indicates blur or POOR quality.
+ * @param {Object} imageOrQuality - Image object with `.quality`/`.qualityStatus` or a QualityAnalysisResult
+ * @returns {boolean}
+ */
+export function isImageBlurryOrPoor(imageOrQuality) {
+  if (!imageOrQuality) return false;
+  const qualityObj = imageOrQuality.quality && typeof imageOrQuality.quality === 'object'
+    ? imageOrQuality.quality
+    : imageOrQuality;
+  const status = imageOrQuality.qualityStatus || qualityObj?.quality;
+  if (status === 'POOR') return true;
+
+  const blurScore = qualityObj?.metrics?.blurScore;
+  const laplacianVariance = qualityObj?.metrics?.pixelStats?.laplacianVariance ?? qualityObj?.metrics?.laplacianVariance;
+  const flags = Array.isArray(qualityObj?.flags) ? qualityObj.flags : [];
+
+  return (
+    (typeof blurScore === 'number' && blurScore < 70) ||
+    (typeof laplacianVariance === 'number' && laplacianVariance < 90) ||
+    flags.some(f => typeof f === 'string' && f.toLowerCase().includes('blur'))
+  );
+}
+
+/**
+ * Collects all deduplicated user-facing quality warnings across uploaded label images.
+ * Preserves backward compatibility with legacy single `quality.warning` results.
+ * @param {Array<Object>} images
+ * @returns {Array<string>}
+ */
+export function collectImageQualityWarnings(images = []) {
+  if (!Array.isArray(images) || images.length === 0) return [];
+  const seen = new Set();
+  const collected = [];
+
+  for (const img of images) {
+    const q = img?.quality;
+    if (!q) continue;
+    const rawList = Array.isArray(q.warnings) && q.warnings.length > 0
+      ? q.warnings
+      : (q.warning ? [q.warning] : []);
+    const label = img.imageType || 'Label Image';
+
+    for (const w of rawList) {
+      if (typeof w !== 'string' || !w.trim()) continue;
+      const formatted = `${label}: ${w.trim()}`;
+      if (!seen.has(formatted)) {
+        seen.add(formatted);
+        collected.push(formatted);
+      }
+    }
+  }
+
+  return collected;
+}
+
+/**
+ * Evaluates whether post-OCR re-capture / manual verification guidance should be shown
+ * after OCR and any sharpen retry have completed.
+ * Returns shouldWarn=false for clear/readable scans.
+ * @param {{ images?: Array<Object>, unifiedData?: Object, criticalFields?: Array<string> }} params
+ * @returns {{ shouldWarn: boolean, affectedFields: Array<string>, message: string|null }}
+ */
+export function evaluateUnreadableScanGuidance({
+  images = [],
+  unifiedData = {},
+  criticalFields = DEFAULT_CRITICAL_FIELDS,
+} = {}) {
+  const hasPoorOrBlurryImage = Array.isArray(images) && images.some(isImageBlurryOrPoor);
+  if (!hasPoorOrBlurryImage) {
+    return { shouldWarn: false, affectedFields: [], message: null };
+  }
+
+  const data = unifiedData || {};
+  const affectedFields = criticalFields.filter((fieldKey) => {
+    const field = data[fieldKey];
+    const hasValue = Boolean(field?.value && String(field.value).trim());
+    if (!hasValue) return true;
+    const conf = typeof field.confidence === 'number' ? field.confidence : 0;
+    return conf < 0.75 || Boolean(field.manualVerificationRequired);
+  });
+
+  if (affectedFields.length === 0) {
+    return { shouldWarn: false, affectedFields: [], message: null };
+  }
+
+  return {
+    shouldWarn: true,
+    affectedFields,
+    message:
+      'Some declarations could not be reliably read from the blurry or poor-quality image after enhancement. Please upload a clearer photograph or manually verify and enter the missing declarations below.',
+  };
+}
+
+/**
+ * Builds quality context for compliance evaluation so poor-quality unreadable fields
+ * are not misclassified as confirmed missing-declaration violations.
+ * @param {Array<Object>} images
+ * @returns {{ hasInsufficientQuality: boolean, poorOrBlurryCount: number }}
+ */
+export function buildImageQualityContext(images = []) {
+  if (!Array.isArray(images) || images.length === 0) {
+    return { hasInsufficientQuality: false, poorOrBlurryCount: 0 };
+  }
+  const poorOrBlurryCount = images.filter(isImageBlurryOrPoor).length;
+  return {
+    hasInsufficientQuality: poorOrBlurryCount > 0,
+    poorOrBlurryCount,
+  };
 }

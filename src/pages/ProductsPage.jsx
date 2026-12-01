@@ -1,4 +1,4 @@
-// ============================================================
+﻿// ============================================================
 // NetQ Check — Master Products Catalog Page
 // Real database query for products with search, category filtering & timeline links
 // ============================================================
@@ -51,16 +51,16 @@ export default function ProductsPage() {
         </div>
 
         <div className="flex gap-2 flex-wrap">
-          <div className="flex items-center gap-1.5 bg-slate-50 px-2 py-1 rounded-lg border border-slate-200">
-            <Filter className="w-3.5 h-3.5 text-slate-500" />
+          <div className="flex items-center gap-1.5 bg-[var(--bg-main)] px-2.5 py-1 rounded-lg border border-[var(--color-border)]">
+            <Filter className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
             <select
               value={selectedCategory}
               onChange={(e) => setSelectedCategory(e.target.value)}
-              className="bg-transparent text-xs font-medium text-slate-700 focus:outline-none"
+              className="bg-transparent text-xs font-medium text-[var(--text-primary)] focus:outline-none"
             >
-              <option value="ALL">All Categories</option>
+              <option value="ALL" className="bg-[var(--bg-main)]">All Categories</option>
               {PRODUCT_CATEGORIES.map(c => (
-                <option key={c.id} value={c.id}>{c.name}</option>
+                <option key={c.id} value={c.id} className="bg-[var(--bg-main)]">{c.name}</option>
               ))}
             </select>
           </div>
@@ -68,7 +68,7 @@ export default function ProductsPage() {
           <select
             value={selectedStatus}
             onChange={(e) => setSelectedStatus(e.target.value)}
-            className="form-input text-xs font-medium text-slate-700 py-1"
+            className="form-input text-xs font-medium text-[var(--text-primary)] py-1"
           >
             <option value="ALL">All Statuses</option>
             <option value="COMPLIANT">Compliant</option>
@@ -81,9 +81,9 @@ export default function ProductsPage() {
       {/* Product Cards Grid */}
       {products.length === 0 ? (
         <div className="card text-center py-12">
-          <Package className="w-12 h-12 text-slate-300 mx-auto mb-3" />
-          <h3 className="font-semibold text-slate-800 text-base">No Products Found</h3>
-          <p className="text-slate-500 text-xs mt-1 max-w-md mx-auto">
+          <Package className="w-12 h-12 text-[var(--text-secondary)]/50 mx-auto mb-3" />
+          <h3 className="font-semibold text-[var(--text-primary)] text-base">No Products Found</h3>
+          <p className="text-[var(--text-secondary)] text-xs mt-1 max-w-md mx-auto">
             {searchTerm || selectedCategory !== 'ALL' || selectedStatus !== 'ALL'
               ? 'No registered products match your search and filter criteria.'
               : 'The master product database is empty. Perform a scan to auto-register products.'}
@@ -100,7 +100,7 @@ export default function ProductsPage() {
                 <div>
                   {/* Top Bar */}
                   <div className="flex items-start justify-between gap-3 mb-3">
-                    <div className="w-12 h-12 bg-slate-100 rounded-xl flex items-center justify-center flex-shrink-0 border border-slate-200 overflow-hidden">
+                    <div className="w-12 h-12 bg-[var(--bg-secondary)] rounded-lg flex items-center justify-center flex-shrink-0 border border-[var(--color-border)] overflow-hidden">
                       {product.image && !product.image.startsWith('blob:') ? (
                         <img
                           src={product.image}
@@ -109,39 +109,39 @@ export default function ProductsPage() {
                           onError={(e) => {
                             e.currentTarget.style.display = 'none';
                             if (e.currentTarget.parentElement) {
-                              e.currentTarget.parentElement.innerHTML = '<svg class="w-6 h-6 text-slate-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m7.5 4.27 9 5.15"/><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>';
+                              e.currentTarget.parentElement.innerHTML = '<svg class="w-6 h-6 text-[var(--text-secondary)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m7.5 4.27 9 5.15"/><path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/></svg>';
                             }
                           }}
                         />
                       ) : (
-                        <Package className="w-6 h-6 text-slate-400" />
+                        <Package className="w-6 h-6 text-[var(--text-secondary)]" />
                       )}
                     </div>
                     <StatusBadge status={product.latestStatus || 'COMPLIANT'} size="sm" />
                   </div>
 
                   {/* Info */}
-                  <h3 className="font-bold text-slate-900 text-sm mb-0.5 line-clamp-1">{product.productName}</h3>
-                  <div className="text-[11px] text-teal-700 font-semibold mb-3">{product.categoryId}</div>
+                  <h3 className="font-bold text-[var(--text-primary)] text-sm mb-0.5 line-clamp-1">{product.productName}</h3>
+                  <div className="text-[11px] text-[var(--text-secondary)] font-semibold mb-3">{product.categoryId}</div>
 
-                  <div className="space-y-1 text-xs text-slate-600 border-t border-slate-100 pt-2.5">
+                  <div className="space-y-1 text-xs text-[var(--text-secondary)] border-t border-[var(--color-border)] pt-2.5">
                     <div className="flex justify-between">
-                      <span className="text-slate-400">Manufacturer</span>
-                      <span className="font-semibold text-slate-800 truncate max-w-[170px]">{product.manufacturer}</span>
+                      <span className="text-[var(--text-secondary)]">Manufacturer</span>
+                      <span className="font-semibold text-[var(--text-primary)] truncate max-w-[170px]">{product.manufacturer}</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-slate-400">Brand</span>
-                      <span className="font-medium text-slate-800">{product.brand}</span>
+                      <span className="text-[var(--text-secondary)]">Brand</span>
+                      <span className="font-medium text-[var(--text-primary)]">{product.brand}</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-slate-400">Total Inspections</span>
-                      <span className="font-bold text-teal-700 flex items-center gap-1">
-                        <History className="w-3 h-3" /> {totalScans} Scan(s)
+                      <span className="text-[var(--text-secondary)]">Total Inspections</span>
+                      <span className="font-bold text-[var(--text-primary)] flex items-center gap-1">
+                        <History className="w-3 h-3 text-[#0F766E] dark:text-[#2DD4BF]" /> {totalScans} Scan(s)
                       </span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-slate-400">Last Scanned</span>
-                      <span className="font-medium text-slate-800">
+                      <span className="text-[var(--text-secondary)]">Last Scanned</span>
+                      <span className="font-medium text-[var(--text-primary)]">
                         {product.lastScannedAt ? format(new Date(product.lastScannedAt), 'dd MMM yyyy') : 'Recently'}
                       </span>
                     </div>
@@ -149,10 +149,10 @@ export default function ProductsPage() {
                 </div>
 
                 {/* Card Footer Actions */}
-                <div className="mt-4 pt-3 border-t border-slate-200 flex gap-2">
+                <div className="mt-4 pt-3 border-t border-[var(--color-border)] flex gap-2">
                   <Link
                     to={`/products/${product.productId}`}
-                    className="btn btn-secondary btn-sm flex-1 justify-center text-xs font-semibold text-teal-700 hover:bg-teal-50"
+                    className="btn btn-secondary btn-sm flex-1 justify-center text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]"
                   >
                     View Timeline
                   </Link>

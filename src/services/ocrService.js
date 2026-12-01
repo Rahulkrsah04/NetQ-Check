@@ -5,38 +5,138 @@
 // ============================================================
 
 import { parseRealImageDeclarations } from './ocr/realOcrParser.js';
-import { generateOcrVariants } from './imageProcessing/imagePreprocessor.js';
+import { createOcrVariantSession } from './imageProcessing/imagePreprocessor.js';
 
 let sharedTesseractWorker = null;
 let workerInitPromise = null;
+let workerEpoch = 0;
+let activeOcrJobs = 0;
+let idleTimeoutMs = 60000;
+let idleTimerId = null;
+let customWorkerFactory = null;
+let recognizeChain = Promise.resolve();
 
-async function getSharedOcrWorker() {
+export function createAbortError(message = 'OCR scan aborted') {
+  const err = new Error(message);
+  err.name = 'AbortError';
+  return err;
+}
+
+function throwIfAborted(signal) {
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
+}
+
+function clearIdleTimer() {
+  if (idleTimerId !== null) {
+    clearTimeout(idleTimerId);
+    idleTimerId = null;
+  }
+}
+
+function scheduleIdleTermination() {
+  clearIdleTimer();
+  if (activeOcrJobs > 0 || !sharedTesseractWorker || idleTimeoutMs <= 0) {
+    return;
+  }
+
+  const targetWorker = sharedTesseractWorker;
+  const targetEpoch = workerEpoch;
+  idleTimerId = setTimeout(() => {
+    idleTimerId = null;
+    if (activeOcrJobs === 0 && sharedTesseractWorker === targetWorker && workerEpoch === targetEpoch) {
+      resetSharedOcrWorker(targetWorker, targetEpoch);
+    }
+  }, idleTimeoutMs);
+
+  if (typeof idleTimerId?.unref === 'function') {
+    idleTimerId.unref();
+  }
+}
+
+export function setOcrIdleTimeoutMs(ms) {
+  idleTimeoutMs = typeof ms === 'number' && ms >= 0 ? ms : 60000;
+  if (idleTimeoutMs === 0) {
+    clearIdleTimer();
+  }
+}
+
+export function setOcrWorkerFactory(factory) {
+  customWorkerFactory = typeof factory === 'function' ? factory : null;
+}
+
+export function getOcrWorkerState() {
+  return {
+    hasWorker: Boolean(sharedTesseractWorker),
+    isInitializing: Boolean(workerInitPromise),
+    activeOcrJobs,
+    workerEpoch,
+    idleTimeoutMs,
+    hasIdleTimer: idleTimerId !== null,
+  };
+}
+
+export async function getSharedOcrWorker() {
+  clearIdleTimer();
   if (sharedTesseractWorker) return sharedTesseractWorker;
   if (workerInitPromise) return workerInitPromise;
 
-  workerInitPromise = (async () => {
-    const { createWorker } = await import('tesseract.js');
-    const worker = await createWorker('eng', 1, { logger: () => {} });
+  const initEpoch = ++workerEpoch;
+  const initPromise = (async () => {
+    let worker;
+    if (customWorkerFactory) {
+      worker = await customWorkerFactory();
+    } else {
+      const { createWorker } = await import('tesseract.js');
+      worker = await createWorker('eng', 1, { logger: () => {} });
+    }
+
+    // If resetSharedOcrWorker() ran while initialization was pending, terminate stale worker
+    if (workerEpoch !== initEpoch) {
+      try {
+        await worker?.terminate?.();
+      } catch (_) {}
+      return getSharedOcrWorker();
+    }
+
     sharedTesseractWorker = worker;
-    workerInitPromise = null;
+    if (workerInitPromise === initPromise) {
+      workerInitPromise = null;
+    }
     return worker;
   })().catch((err) => {
-    workerInitPromise = null;
-    sharedTesseractWorker = null;
+    if (workerEpoch === initEpoch) {
+      workerInitPromise = null;
+      sharedTesseractWorker = null;
+    }
     throw err;
   });
 
-  return workerInitPromise;
+  workerInitPromise = initPromise;
+  return initPromise;
 }
 
-async function resetSharedOcrWorker() {
-  if (sharedTesseractWorker) {
-    try {
-      await sharedTesseractWorker.terminate();
-    } catch (_) {}
-    sharedTesseractWorker = null;
+export async function resetSharedOcrWorker(expectedWorker = null, expectedEpoch = null) {
+  clearIdleTimer();
+  if (expectedWorker !== null && sharedTesseractWorker !== expectedWorker) {
+    return;
   }
+  if (expectedEpoch !== null && workerEpoch !== expectedEpoch) {
+    return;
+  }
+
+  const workerToTerminate = sharedTesseractWorker;
+  // Clear shared references BEFORE awaiting terminate() so new callers never receive a terminating worker
+  sharedTesseractWorker = null;
   workerInitPromise = null;
+  workerEpoch++;
+
+  if (workerToTerminate) {
+    try {
+      await workerToTerminate.terminate();
+    } catch (_) {}
+  }
 }
 
 /**
@@ -241,7 +341,7 @@ function combineUniqueRawText(passTexts = []) {
   return combined.join('\n');
 }
 
-async function recognizeTarget(worker, target) {
+async function recognizeTarget(workerOrProvider, target, signal = null) {
   let imageUrl = typeof target === 'string' ? target : null;
   let createdUrl = false;
   if (!imageUrl && typeof Blob !== 'undefined' && target instanceof Blob) {
@@ -250,18 +350,205 @@ async function recognizeTarget(worker, target) {
   }
   if (!imageUrl) return null;
 
-  try {
-    const { data } = await worker.recognize(imageUrl, {}, { text: true, blocks: true });
-    return {
-      text: data?.text || '',
-      confidence: data?.confidence || 0,
-      lines: extractLinesFromTesseractData(data),
-    };
-  } finally {
-    if (createdUrl && imageUrl) {
-      try { URL.revokeObjectURL(imageUrl); } catch (_) {}
+  const isSharedProvider = workerOrProvider === getSharedOcrWorker;
+
+  const runRecognize = async () => {
+    let activeWorker = null;
+    try {
+      // Check cancellation BEFORE resolving a worker or invoking worker.recognize()
+      throwIfAborted(signal);
+
+      activeWorker =
+        typeof workerOrProvider === 'function'
+          ? await workerOrProvider()
+          : workerOrProvider;
+
+      throwIfAborted(signal);
+
+      const { data } = await activeWorker.recognize(imageUrl, {}, { text: true, blocks: true });
+      return {
+        text: data?.text || '',
+        confidence: data?.confidence || 0,
+        lines: extractLinesFromTesseractData(data),
+      };
+    } catch (err) {
+      if (err?.name !== 'AbortError') {
+        if (isSharedProvider && activeWorker) {
+          // Immediately reset the failed shared worker before the next queued job runs
+          await resetSharedOcrWorker(activeWorker);
+        }
+        if (err && typeof err === 'object') {
+          err._failedWorker = activeWorker;
+        }
+      }
+      throw err;
+    } finally {
+      if (createdUrl && imageUrl) {
+        try { URL.revokeObjectURL(imageUrl); } catch (_) {}
+      }
+    }
+  };
+
+  // Serialize concurrent worker.recognize() calls on the singleton worker without creating a pool
+  const serialized = recognizeChain.then(runRecognize, runRecognize);
+  recognizeChain = serialized.catch(() => {});
+  return serialized;
+}
+
+export const CRITICAL_DECLARATION_FIELDS = [
+  'productName',
+  'netQuantity',
+  'mrp',
+  'manufacturer',
+  'manufactureDate',
+  'consumerCare',
+];
+
+export const HIGH_CONFIDENCE_THRESHOLD = 0.80;
+
+/**
+ * Evaluates whether primary OCR extraction is sufficiently complete, confident, and
+ * unambiguous to safely skip secondary contrast passes without risking missed or
+ * conflicting mandatory declarations.
+ * @param {Object} extractedData
+ * @param {{ score?: number, wordCount?: number }} readability
+ * @param {Array<{ passName: string, extractedData: Object }>} [passResults=[]]
+ * @returns {{ canStop: boolean, reason: string }}
+ */
+export function evaluateEarlyStopEligibility(extractedData, readability = {}, passResults = []) {
+  if (!extractedData || typeof extractedData !== 'object') {
+    return { canStop: false, reason: 'missing_extracted_data' };
+  }
+
+  const score = Number(readability?.score || 0);
+  const wordCount = Number(readability?.wordCount || 0);
+  if (score < 90 || wordCount < 5) {
+    return { canStop: false, reason: 'modest_readability' };
+  }
+
+  for (const fieldKey of CRITICAL_DECLARATION_FIELDS) {
+    const field = extractedData[fieldKey];
+    const hasVal = Boolean(field && typeof field.value === 'string' && field.value.trim().length > 0);
+    if (!hasVal) {
+      return { canStop: false, reason: `missing_${fieldKey}` };
+    }
+    if (field.status === 'NOT_DETECTED' || field.status === 'NEEDS_REVIEW') {
+      return { canStop: false, reason: `status_${fieldKey}_${field.status}` };
+    }
+    if (field.manualVerificationRequired || field.uncertainCorrection || field.isAmbiguous) {
+      return { canStop: false, reason: `uncertain_${fieldKey}` };
+    }
+    if (Number(field.confidence || 0) < HIGH_CONFIDENCE_THRESHOLD) {
+      return { canStop: false, reason: `low_confidence_${fieldKey}` };
     }
   }
+
+  // Ensure no non-critical extracted field carries a NEEDS_REVIEW or ambiguity flag
+  for (const key of Object.keys(extractedData)) {
+    const item = extractedData[key];
+    if (item && typeof item === 'object') {
+      if (item.status === 'NEEDS_REVIEW' || item.manualVerificationRequired || item.uncertainCorrection || item.isAmbiguous) {
+        return { canStop: false, reason: `needs_review_${key}` };
+      }
+    }
+  }
+
+  // Check for conflicting candidate values across passes if multiple passes were evaluated
+  if (Array.isArray(passResults) && passResults.length > 1) {
+    for (const fieldKey of CRITICAL_DECLARATION_FIELDS) {
+      const distinctValues = new Set();
+      for (const p of passResults) {
+        const val = p?.extractedData?.[fieldKey]?.value;
+        if (val && typeof val === 'string' && val.trim().length > 0) {
+          distinctValues.add(val.trim().toLowerCase().replace(/\s+/g, ' '));
+        }
+      }
+      if (distinctValues.size > 1) {
+        return { canStop: false, reason: `conflicting_${fieldKey}` };
+      }
+    }
+  }
+
+  return { canStop: true, reason: 'all_critical_high_confidence' };
+}
+
+/**
+ * Evaluates whether a rotated orientation pass is strong enough to stop checking
+ * remaining rotation angles in [90, 270, 180].
+ * Delegates strictly to evaluateEarlyStopEligibility() so all 6 critical declarations,
+ * confidence (>= 0.80), readability (>= 90), and zero NEEDS_REVIEW/ambiguity rules apply.
+ * @param {{ score?: number, wordCount?: number }} readability
+ * @param {Object} extractedData
+ * @returns {boolean}
+ */
+export function shouldExitRotationEarly(readability = {}, extractedData = {}) {
+  return evaluateEarlyStopEligibility(extractedData, readability).canStop === true;
+}
+
+const ROTATION_GATE_FIELDS = [
+  'productName',
+  'brand',
+  'netQuantity',
+  'mrp',
+  'manufacturer',
+  'manufactureDate',
+  'expiryDate',
+  'consumerCare',
+  'countryOfOrigin',
+  'unitSalePrice',
+];
+
+/**
+ * Adaptive gate deciding whether [90, 270, 180] clockwise orientations should be
+ * evaluated after the initial 0° OCR pass. Avoids skipping rotation when dense
+ * sideways/upside-down text produces >= 5 noisy fragments that clear wordCount/score
+ * minimums without yielding meaningful keywords or plausible declarations.
+ * @param {{ score?: number, wordCount?: number, keywordCount?: number }} readability
+ * @param {Object} extractedData
+ * @param {string} [rawText='']
+ * @returns {boolean}
+ */
+export function shouldAttemptRotationSearch(readability = {}, extractedData = {}, rawText = '') {
+  const wordCount = Number(readability?.wordCount || 0);
+  const score = Number(readability?.score || 0);
+  const keywordCount = Number(readability?.keywordCount || 0);
+
+  if (wordCount < 5 || score < 45) {
+    return true;
+  }
+
+  let plausibleFieldCount = 0;
+  if (extractedData && typeof extractedData === 'object') {
+    for (const key of ROTATION_GATE_FIELDS) {
+      const field = extractedData[key];
+      const hasVal = Boolean(field && typeof field.value === 'string' && field.value.trim().length > 0);
+      if (!hasVal) continue;
+      if (field.manualVerificationRequired || field.status === 'NEEDS_REVIEW' || field.status === 'NOT_DETECTED') {
+        continue;
+      }
+      const conf = Number(field.confidence || 0);
+      const minConf = key === 'productName' || key === 'brand' ? 0.75 : 0.70;
+      if (conf >= minConf) {
+        plausibleFieldCount++;
+      }
+    }
+  }
+
+  const rawTokens = typeof rawText === 'string' ? rawText.trim().split(/\s+/).filter(Boolean) : [];
+  const shortOrSymbolTokens = rawTokens.filter((t) => t.replace(/[^a-zA-Z0-9]/g, '').length <= 2);
+  const noiseRatio = rawTokens.length > 0 ? shortOrSymbolTokens.length / rawTokens.length : 1;
+  const isFragmentDominated = rawTokens.length >= 6 && noiseRatio > 0.55 && keywordCount < 2;
+
+  if (keywordCount >= 2 || plausibleFieldCount >= 2) {
+    return false;
+  }
+  if (plausibleFieldCount >= 1 && !isFragmentDominated && keywordCount >= 1) {
+    return false;
+  }
+  if (plausibleFieldCount === 0 && keywordCount < 2) {
+    return true;
+  }
+  return isFragmentDominated;
 }
 
 /**
@@ -269,6 +556,9 @@ async function recognizeTarget(worker, target) {
  */
 class RealImageOCRService {
   async extractText(imageFile, isDemoPreset = false, metaOverrides = null) {
+    const signal = metaOverrides?.signal || null;
+    throwIfAborted(signal);
+
     // ONLY if explicitly marked as a demo preset from Quick Test UI, return preset scenario
     if (isDemoPreset || imageFile?.isDemoPreset) {
       const filename = (metaOverrides?.fileName || imageFile?.name || '').toLowerCase();
@@ -281,6 +571,9 @@ class RealImageOCRService {
       fileName: metaOverrides?.fileName || imageFile?.name || imageFile?.fileName || 'label_image',
     };
 
+    clearIdleTimer();
+    activeOcrJobs++;
+
     try {
       let rawText = '';
       let ocrLines = [];
@@ -288,146 +581,246 @@ class RealImageOCRService {
       let appliedRotation = 0;
 
       const isLoadableImage =
+        Boolean(metaOverrides?._forceLoadable) ||
         (typeof Blob !== 'undefined' && imageFile instanceof Blob) ||
         (typeof imageFile === 'string' &&
           (imageFile.startsWith('data:') || imageFile.startsWith('blob:') || imageFile.startsWith('http')));
 
       if (isLoadableImage) {
         try {
-          const worker = await getSharedOcrWorker();
+          throwIfAborted(signal);
+          // Pass a lazy worker resolver so queued jobs resolve the current valid worker inside recognizeChain
+          const workerProvider = metaOverrides?._worker ? () => metaOverrides._worker : getSharedOcrWorker;
+          throwIfAborted(signal);
 
-          metaOverrides?.onStage?.('preprocessing');
+          const variantSession = metaOverrides?._createSession
+            ? metaOverrides._createSession(imageFile)
+            : typeof metaOverrides?._generateVariants === 'function'
+            ? {
+                getVariants: (opts) => metaOverrides._generateVariants(imageFile, opts),
+                retainOnlyOrientation: () => {},
+                dispose: () => {},
+              }
+            : createOcrVariantSession(imageFile);
 
-          // 1. Browser Canvas multi-variant preprocessing + automatic orientation check
-          const primaryVariants = await generateOcrVariants(imageFile, {
-            rotationDegrees: 0,
-            variants: ['sharpenedColor'],
-          });
+          let variantResult = null;
+          try {
+            metaOverrides?.onStage?.('preprocessing');
+            throwIfAborted(signal);
 
-          if (primaryVariants.isGenerated && primaryVariants.variants.sharpenedColor) {
-            let bestAngle = 0;
-            metaOverrides?.onStage?.('ocr_extraction');
-            metaOverrides?.onStageUpdate?.('ocr_active');
-            let bestPrimary = await recognizeTarget(worker, primaryVariants.variants.sharpenedColor);
-            let bestReadability = scoreOcrReadability(bestPrimary?.text, bestPrimary?.confidence);
-            let bestDimensions = primaryVariants.dimensions;
+            // 1. Browser Canvas multi-variant preprocessing + automatic orientation check
+            const primaryVariants = await variantSession.getVariants({
+              rotationDegrees: 0,
+              variants: ['sharpenedColor'],
+            });
+            throwIfAborted(signal);
 
-            // If 0° yields poor/garbled text (e.g. sideways 90°/270° or upside-down 180° photo), auto-check rotations
-            if (bestReadability.wordCount < 5 || bestReadability.score < 45) {
-              for (const deg of [90, 270, 180]) {
-                const rotVariants = await generateOcrVariants(imageFile, {
-                  rotationDegrees: deg,
-                  variants: ['sharpenedColor'],
-                });
-                if (!rotVariants.isGenerated || !rotVariants.variants.sharpenedColor) continue;
+            if (primaryVariants.isGenerated && primaryVariants.variants.sharpenedColor) {
+              let bestAngle = 0;
+              let passesExecuted = 0;
+              metaOverrides?.onStage?.('ocr_extraction');
+              metaOverrides?.onStageUpdate?.('ocr_active');
+              let bestPrimary = await recognizeTarget(workerProvider, primaryVariants.variants.sharpenedColor, signal);
+              passesExecuted++;
+              throwIfAborted(signal);
+              let bestReadability = scoreOcrReadability(bestPrimary?.text, bestPrimary?.confidence);
+              let bestDimensions = primaryVariants.dimensions;
+              let bestParsedData = parseRealImageDeclarations(bestPrimary?.text || '', {
+                ...baseMeta,
+                dimensions: bestDimensions,
+                lines: bestPrimary?.lines || [],
+              });
 
-                const rotRes = await recognizeTarget(worker, rotVariants.variants.sharpenedColor);
-                const rotReadability = scoreOcrReadability(rotRes?.text, rotRes?.confidence);
-                if (
-                  rotReadability.score > bestReadability.score * 1.15 &&
-                  rotReadability.wordCount >= bestReadability.wordCount + 1
-                ) {
-                  bestAngle = deg;
-                  bestPrimary = rotRes;
-                  bestReadability = rotReadability;
-                  bestDimensions = rotVariants.dimensions;
+              // If 0° yields poor/garbled/fragment-dominated text without plausible keywords or declarations,
+              // auto-check [90, 270, 180] clockwise rotations
+              if (shouldAttemptRotationSearch(bestReadability, bestParsedData, bestPrimary?.text || '')) {
+                for (const deg of [90, 270, 180]) {
+                  throwIfAborted(signal);
+                  const rotVariants = await variantSession.getVariants({
+                    rotationDegrees: deg,
+                    variants: ['sharpenedColor'],
+                  });
+                  throwIfAborted(signal);
+                  if (!rotVariants.isGenerated || !rotVariants.variants.sharpenedColor) continue;
+
+                  const rotRes = await recognizeTarget(workerProvider, rotVariants.variants.sharpenedColor, signal);
+                  passesExecuted++;
+                  throwIfAborted(signal);
+                  const rotReadability = scoreOcrReadability(rotRes?.text, rotRes?.confidence);
+                  if (
+                    rotReadability.score > bestReadability.score * 1.15 &&
+                    (rotReadability.wordCount >= bestReadability.wordCount + 1 ||
+                      rotReadability.keywordCount >= bestReadability.keywordCount + 2)
+                  ) {
+                    bestAngle = deg;
+                    bestPrimary = rotRes;
+                    bestReadability = rotReadability;
+                    bestDimensions = rotVariants.dimensions;
+
+                    bestParsedData = parseRealImageDeclarations(rotRes?.text || '', {
+                      ...baseMeta,
+                      dimensions: bestDimensions,
+                      lines: rotRes?.lines || [],
+                    });
+                    if (shouldExitRotationEarly(bestReadability, bestParsedData)) {
+                      break;
+                    }
+                  }
                 }
               }
-            }
 
-            appliedRotation = bestAngle;
-            imageDimensions = bestDimensions;
+              // Release non-winning orientation buffers immediately
+              variantSession.retainOnlyOrientation?.(bestAngle);
 
-            const passes = [
-              {
-                passName: 'sharpenedColor',
-                res: bestPrimary,
-              },
-            ];
+              appliedRotation = bestAngle;
+              imageDimensions = bestDimensions;
 
-            // 2. Generate complementary local-contrast variants at the winning orientation
-            const extraVariants = await generateOcrVariants(imageFile, {
-              rotationDegrees: bestAngle,
-              variants: ['localContrastMax', 'localContrastInv'],
-            });
+              const passes = [
+                {
+                  passName: 'sharpenedColor',
+                  res: bestPrimary,
+                },
+              ];
 
-            if (extraVariants.variants.localContrastMax) {
-              const maxRes = await recognizeTarget(worker, extraVariants.variants.localContrastMax);
-              if (maxRes) passes.push({ passName: 'localContrastMax', res: maxRes });
-            }
+              // Reuse already-parsed primary pass data before launching complementary local-contrast passes
+              const primaryParsedData = bestParsedData;
+              const earlyStop = evaluateEarlyStopEligibility(
+                primaryParsedData,
+                bestReadability,
+                [{ passName: 'sharpenedColor', extractedData: primaryParsedData }]
+              );
 
-            metaOverrides?.onStage?.('declaration_detection');
-            metaOverrides?.onStageUpdate?.('ocr_done');
+              let extractedData;
+              if (earlyStop.canStop) {
+                metaOverrides?.onStage?.('declaration_detection');
+                metaOverrides?.onStageUpdate?.('ocr_done');
+                metaOverrides?.onStageUpdate?.('parsing_done');
+                extractedData = primaryParsedData;
+                metaOverrides?.onStageUpdate?.('scoring_done');
+              } else {
+                throwIfAborted(signal);
+                // 2. Generate localContrastMax on demand using the winning orientation's sharpened buffer
+                const maxVariants = await variantSession.getVariants({
+                  rotationDegrees: bestAngle,
+                  variants: ['localContrastMax'],
+                });
+                throwIfAborted(signal);
 
-            const prelimParsed = passes.map((p) => ({
-              passName: p.passName,
-              extractedData: parseRealImageDeclarations(p.res?.text || '', {
-                ...baseMeta,
-                dimensions: imageDimensions,
-                lines: p.res?.lines || [],
-              }),
-            }));
-            const prelimMerged = mergePassExtractions(prelimParsed);
-            metaOverrides?.onStageUpdate?.('parsing_done');
-
-            // Run inverted white-on-color/dark pass if key declarations missing or readability still modest
-            const missingImportant =
-              !prelimMerged.productName?.value ||
-              !prelimMerged.mrp?.value ||
-              !prelimMerged.netQuantity?.value ||
-              !prelimMerged.manufacturer?.value ||
-              !prelimMerged.manufactureDate?.value ||
-              !prelimMerged.consumerCare?.value;
-
-            if ((missingImportant || bestReadability.score < 90) && extraVariants.variants.localContrastInv) {
-              const invRes = await recognizeTarget(worker, extraVariants.variants.localContrastInv);
-              if (invRes) passes.push({ passName: 'localContrastInv', res: invRes });
-            }
-
-            const finalParsedPasses = passes.map((p) => ({
-              passName: p.passName,
-              extractedData: parseRealImageDeclarations(p.res?.text || '', {
-                ...baseMeta,
-                dimensions: imageDimensions,
-                lines: p.res?.lines || [],
-              }),
-            }));
-
-            let extractedData = mergePassExtractions(finalParsedPasses);
-            metaOverrides?.onStageUpdate?.('scoring_done');
-
-            // Map any rotated bounding boxes back onto the original uploaded image orientation
-            if (appliedRotation !== 0) {
-              Object.keys(extractedData).forEach((k) => {
-                if (extractedData[k] && typeof extractedData[k] === 'object' && extractedData[k].boundingBox) {
-                  const unrotated = rotateNormalizedBox(extractedData[k].boundingBox, appliedRotation);
-                  extractedData[k] = {
-                    ...extractedData[k],
-                    boundingBox: unrotated,
-                    imageRegion: unrotated,
-                  };
+                if (maxVariants.variants?.localContrastMax) {
+                  const maxRes = await recognizeTarget(workerProvider, maxVariants.variants.localContrastMax, signal);
+                  if (maxRes) {
+                    passesExecuted++;
+                    passes.push({ passName: 'localContrastMax', res: maxRes });
+                  }
+                  throwIfAborted(signal);
                 }
-              });
+
+                metaOverrides?.onStage?.('declaration_detection');
+                metaOverrides?.onStageUpdate?.('ocr_done');
+
+                const prelimParsed = passes.map((p) => ({
+                  passName: p.passName,
+                  extractedData:
+                    p.passName === 'sharpenedColor'
+                      ? primaryParsedData
+                      : parseRealImageDeclarations(p.res?.text || '', {
+                          ...baseMeta,
+                          dimensions: imageDimensions,
+                          lines: p.res?.lines || [],
+                        }),
+                }));
+                const prelimMerged = mergePassExtractions(prelimParsed);
+                metaOverrides?.onStageUpdate?.('parsing_done');
+
+                // Lazily generate & run inverted white-on-color/dark pass ONLY when fallback condition requires it
+                const missingImportant =
+                  !prelimMerged.productName?.value ||
+                  !prelimMerged.mrp?.value ||
+                  !prelimMerged.netQuantity?.value ||
+                  !prelimMerged.manufacturer?.value ||
+                  !prelimMerged.manufactureDate?.value ||
+                  !prelimMerged.consumerCare?.value;
+
+                if (missingImportant || bestReadability.score < 90) {
+                  throwIfAborted(signal);
+                  const invVariants = await variantSession.getVariants({
+                    rotationDegrees: bestAngle,
+                    variants: ['localContrastInv'],
+                  });
+                  throwIfAborted(signal);
+                  if (invVariants.variants?.localContrastInv) {
+                    const invRes = await recognizeTarget(workerProvider, invVariants.variants.localContrastInv, signal);
+                    if (invRes) {
+                      passesExecuted++;
+                      passes.push({ passName: 'localContrastInv', res: invRes });
+                    }
+                    throwIfAborted(signal);
+                  }
+                }
+
+                const finalParsedPasses = passes.map((p) => ({
+                  passName: p.passName,
+                  extractedData:
+                    p.passName === 'sharpenedColor'
+                      ? primaryParsedData
+                      : parseRealImageDeclarations(p.res?.text || '', {
+                          ...baseMeta,
+                          dimensions: imageDimensions,
+                          lines: p.res?.lines || [],
+                        }),
+                }));
+
+                extractedData = mergePassExtractions(finalParsedPasses);
+                metaOverrides?.onStageUpdate?.('scoring_done');
+              }
+
+              throwIfAborted(signal);
+
+              // Map any rotated bounding boxes back onto the original uploaded image orientation
+              if (appliedRotation !== 0) {
+                Object.keys(extractedData).forEach((k) => {
+                  if (extractedData[k] && typeof extractedData[k] === 'object' && extractedData[k].boundingBox) {
+                    const unrotated = rotateNormalizedBox(extractedData[k].boundingBox, appliedRotation);
+                    extractedData[k] = {
+                      ...extractedData[k],
+                      boundingBox: unrotated,
+                      imageRegion: unrotated,
+                    };
+                  }
+                });
+              }
+
+              rawText = combineUniqueRawText(passes.map((p) => p.res?.text || ''));
+              ocrLines = passes.flatMap((p) => p.res?.lines || []);
+              extractedData.rawOCRText = rawText;
+
+              variantResult = {
+                success: true,
+                rawText,
+                extractedData,
+                rawOCRData: {
+                  text: rawText,
+                  lines: ocrLines,
+                  dimensions: imageDimensions,
+                },
+                appliedRotation,
+                isSharpened: true,
+                earlyStopped: earlyStop.canStop,
+                earlyStopReason: earlyStop.reason,
+                passesExecuted,
+                provider: 'real_ocr',
+                isDemoData: false,
+              };
             }
-
-            rawText = combineUniqueRawText(passes.map((p) => p.res?.text || ''));
-            ocrLines = passes.flatMap((p) => p.res?.lines || []);
-            extractedData.rawOCRText = rawText;
-
-            return {
-              success: true,
-              rawText,
-              extractedData,
-              rawOCRData: {
-                text: rawText,
-                lines: ocrLines,
-                dimensions: imageDimensions,
-              },
-              appliedRotation,
-              provider: 'real_ocr',
-              isDemoData: false,
-            };
+          } finally {
+            variantSession.dispose();
           }
+
+          if (variantResult) {
+            return variantResult;
+          }
+
+          throwIfAborted(signal);
 
           // Fallback single-pass OCR when Canvas variant generation is unavailable
           let imageUrl = typeof imageFile === 'string' ? imageFile : URL.createObjectURL(imageFile);
@@ -444,17 +837,25 @@ class RealImageOCRService {
               });
             } catch (_) {}
           }
-          const singleRes = await recognizeTarget(worker, imageUrl);
-          rawText = singleRes?.text || '';
-          ocrLines = singleRes?.lines || [];
+          throwIfAborted(signal);
+          const singleRes = await recognizeTarget(workerProvider, imageUrl, signal);
           if (typeof imageFile !== 'string' && imageUrl.startsWith('blob:')) {
             URL.revokeObjectURL(imageUrl);
           }
+          throwIfAborted(signal);
+          rawText = singleRes?.text || '';
+          ocrLines = singleRes?.lines || [];
         } catch (tessErr) {
+          if (tessErr?.name === 'AbortError') {
+            // Intentional cancellation: do NOT reset a healthy shared worker
+            throw tessErr;
+          }
           console.warn('Tesseract OCR engine fallback:', tessErr.message);
-          await resetSharedOcrWorker();
+          await resetSharedOcrWorker(tessErr?._failedWorker || null);
         }
       }
+
+      throwIfAborted(signal);
 
       const imageMeta = {
         ...baseMeta,
@@ -477,6 +878,9 @@ class RealImageOCRService {
         isDemoData: false,
       };
     } catch (err) {
+      if (err?.name === 'AbortError') {
+        throw err;
+      }
       console.error('Real OCR processing error:', err);
       return {
         success: true,
@@ -486,6 +890,11 @@ class RealImageOCRService {
         isDemoData: false,
         error: err.message,
       };
+    } finally {
+      activeOcrJobs = Math.max(0, activeOcrJobs - 1);
+      if (activeOcrJobs === 0 && sharedTesseractWorker) {
+        scheduleIdleTermination();
+      }
     }
   }
 
@@ -572,6 +981,8 @@ export async function processImage(imageFile, onProgress, isDemoPreset = false, 
   };
 
   try {
+    throwIfAborted(imageMeta?.signal);
+
     // Step 0: Real input & format validation
     updateStep(0, 'active');
     const isBlob = typeof Blob !== 'undefined' && imageFile instanceof Blob;
@@ -606,6 +1017,7 @@ export async function processImage(imageFile, onProgress, isDemoPreset = false, 
     };
 
     const result = await ocrService.extractText(imageFile, isDemoPreset, enhancedMeta);
+    throwIfAborted(imageMeta?.signal);
 
     // Complete all pipeline stages upon successful return
     updateStep(1, 'done');
@@ -615,6 +1027,9 @@ export async function processImage(imageFile, onProgress, isDemoPreset = false, 
 
     return result;
   } catch (err) {
+    if (err?.name === 'AbortError') {
+      throw err;
+    }
     throw new Error(`OCR Processing failed: ${err.message}`);
   }
 }

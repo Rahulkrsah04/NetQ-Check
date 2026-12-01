@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link, NavLink } from 'react-router-dom';
 import { Menu, X, ChevronRight } from 'lucide-react';
 import Logo from '../ui/Logo';
+import ThemeToggle from '../ui/ThemeToggle';
 
 const NAV_LINKS = [
   { to: '/', label: 'Home' },
@@ -14,7 +15,7 @@ export default function Navbar() {
   const [mobileOpen, setMobileOpen] = useState(false);
 
   return (
-    <header className="bg-white shadow-nav sticky top-0 z-50">
+    <header className="bg-[var(--bg-card)]/95 backdrop-blur-sm border-b border-[var(--color-border)] shadow-nav sticky top-0 z-50 transition-colors">
       <div className="page-container">
         <div className="flex items-center justify-between h-16">
           {/* Logo */}
@@ -31,7 +32,9 @@ export default function Navbar() {
                 end={link.to === '/'}
                 className={({ isActive }) =>
                   `px-3.5 py-2 rounded-lg text-sm font-medium transition-colors ${
-                    isActive ? 'text-primary bg-teal-50 font-semibold' : 'text-gray-600 hover:text-navy hover:bg-gray-50'
+                    isActive
+                      ? 'text-[#0F766E] dark:text-[#2DD4BF] bg-[#0F766E]/10 dark:bg-[#0F766E]/25 border border-[#0F766E]/25 font-semibold'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
                   }`
                 }
               >
@@ -41,7 +44,8 @@ export default function Navbar() {
           </nav>
 
           {/* Right side */}
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5">
+            <ThemeToggle />
             <Link
               to="/login"
               id="nav-login-btn"
@@ -51,7 +55,7 @@ export default function Navbar() {
               <ChevronRight className="w-4 h-4" />
             </Link>
             <button
-              className="md:hidden p-2 rounded-lg hover:bg-gray-100 transition-colors"
+              className="md:hidden p-2 rounded-lg text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors"
               onClick={() => setMobileOpen(!mobileOpen)}
               aria-label="Toggle menu"
               id="mobile-menu-toggle"
@@ -64,7 +68,7 @@ export default function Navbar() {
 
       {/* Mobile Menu */}
       {mobileOpen && (
-        <div className="md:hidden border-t border-border bg-white animate-fade-in">
+        <div className="md:hidden border-t border-[var(--color-border)] bg-[var(--bg-card)] animate-fade-in">
           <div className="page-container py-3 space-y-1">
             {NAV_LINKS.map(link => (
               <NavLink
@@ -74,7 +78,9 @@ export default function Navbar() {
                 onClick={() => setMobileOpen(false)}
                 className={({ isActive }) =>
                   `block px-4 py-2.5 rounded-lg text-sm font-medium transition-colors ${
-                    isActive ? 'text-primary bg-teal-50 font-semibold' : 'text-gray-600 hover:text-navy hover:bg-gray-50'
+                    isActive
+                      ? 'text-[#0F766E] dark:text-[#2DD4BF] bg-[#0F766E]/10 dark:bg-[#0F766E]/25 border border-[#0F766E]/25 font-semibold'
+                      : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]'
                   }`
                 }
               >

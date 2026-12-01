@@ -1,7 +1,11 @@
 import { createContext, useContext, useState, useEffect } from 'react';
 import {
   getCurrentUser,
+  fetchServerSession,
   loginUser,
+  loginWithDemoRole,
+  registerInspectorUser,
+  switchServerRole,
   logoutUser,
   hasRole,
   canSwitchRole,
@@ -17,14 +21,28 @@ const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
+  const [demoAuthEnabled, setDemoAuthEnabled] = useState(true);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    const active = getCurrentUser();
-    if (active) {
-      setUser(active);
-    }
-    setLoading(false);
+    let active = true;
+    (async () => {
+      try {
+        const session = await fetchServerSession();
+        if (!active) return;
+        setDemoAuthEnabled(Boolean(session?.demoAuthEnabled));
+        if (session?.authenticated && session.user) {
+          setUser(session.user);
+        } else {
+          setUser(null);
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
   }, []);
 
   const login = async (email, password, remember = true, roleOverride = null) => {
@@ -34,24 +52,21 @@ export function AuthProvider({ children }) {
     return authenticated;
   };
 
-  const register = async (email, password, name, role = ROLES.INSPECTOR) => {
-    const cleanEmail = email.trim().toLowerCase();
-    const newUser = {
-      uid: `USR-${Date.now()}`,
-      email: cleanEmail,
-      displayName: name || cleanEmail.split('@')[0],
-      role: role || ROLES.INSPECTOR,
-      designation: role === ROLES.ADMIN ? 'System Administrator' : role === ROLES.SUPERVISOR ? 'Senior Enforcement Officer' : 'Legal Metrology Inspector',
-      organization: 'Legal Metrology Department',
-      badgeNumber: `REG-${Math.floor(Math.random() * 9000 + 1000)}`,
-    };
+  const loginDemo = async (role = ROLES.INSPECTOR, remember = true) => {
+    const authenticated = await loginWithDemoRole(role, remember);
+    setUser(authenticated);
+    recordAuditLog('LOGIN', 'USER', authenticated.uid, { email: authenticated.email, role: authenticated.role, mode: 'demo' }, authenticated);
+    return authenticated;
+  };
+
+  const register = async (email, password, name) => {
+    const newUser = await registerInspectorUser(email, password, name, true);
     setUser(newUser);
-    localStorage.setItem('netq_auth_user_v4', JSON.stringify(newUser));
     recordAuditLog('REGISTER', 'USER', newUser.uid, { email: newUser.email, role: newUser.role }, newUser);
     return newUser;
   };
 
-  const switchRole = (newRole) => {
+  const switchRole = async (newRole) => {
     if (!user) return false;
     const validation = validateRoleSwitch(user, newRole);
     if (!validation.allowed) {
@@ -59,27 +74,16 @@ export function AuthProvider({ children }) {
       toast.error(validation.reason);
       return false;
     }
-    const updated = {
-      ...user,
-      role: newRole,
-      designation:
-        newRole === ROLES.ADMIN
-          ? 'System Administrator'
-          : newRole === ROLES.SUPERVISOR
-          ? 'Senior Enforcement Officer'
-          : 'Legal Metrology Inspector',
-      organization:
-        newRole === ROLES.ADMIN
-          ? 'National Informatics & Compliance Hub'
-          : newRole === ROLES.SUPERVISOR
-          ? 'Legal Metrology Enforcement Division'
-          : 'Legal Metrology Inspection Division',
-    };
-    setUser(updated);
-    localStorage.setItem('netq_auth_user_v4', JSON.stringify(updated));
-    recordAuditLog('ROLE_SWITCHED', 'USER', user.uid, { previousRole: user.role, newRole }, updated);
-    toast.success(`Active authority role switched to ${newRole}`);
-    return true;
+    try {
+      const updated = await switchServerRole(newRole);
+      setUser(updated);
+      recordAuditLog('ROLE_SWITCHED', 'USER', user.uid, { previousRole: user.role, newRole }, updated);
+      toast.success(`Active authority role switched to ${newRole}`);
+      return true;
+    } catch (err) {
+      toast.error(err.message || 'Role switch rejected by server.');
+      return false;
+    }
   };
 
   const logout = () => {
@@ -97,7 +101,9 @@ export function AuthProvider({ children }) {
       value={{
         user,
         loading,
+        demoAuthEnabled,
         login,
+        loginDemo,
         register,
         logout,
         switchRole,

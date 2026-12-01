@@ -25,3 +25,21 @@ dist-ssr
 *.traineddata
 *.lnk
 
+# Python & SQLite runtime artifacts
+__pycache__/
+*.py[cod]
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+python-backend/uploads/
+
+# Secrets & local environment files
+.env
+.env.*
+!.env.example
+
+# Local nested backup/scratch workspaces
+NetQ/
+scratch/
+
+

@@ -58,6 +58,142 @@ export function safeContextualClean(rawText) {
     .replace(/(net\s*(?:qty|quantity|wt|weight|vol|volume)\s*[:\-]?\s*)O(\d+)/gi, (match, p1, p2) => `${p1}0${p2}`);
 }
 
+const VALID_SHORT_BRAND_REGEX = /^[A-Z0-9][A-Z0-9&]{1,3}$/;
+
+/**
+ * Field-aware OCR noise check. Protects text fields (`productName`, `brand`,
+ * `manufacturer`, `consumerCare`) from symbol/fragment gibberish while preserving
+ * legitimate short brands (`3M`, `LG`) and statutory numeric/currency/date/contact values.
+ * @param {string} fieldKey
+ * @param {string|null|undefined} value
+ * @param {number} [confidence=0]
+ * @returns {{ isValid: boolean, needsReview: boolean, reason: string|null }}
+ */
+export function assessDeclarationValueQuality(fieldKey, value, confidence = 0) {
+  if (value === null || value === undefined) {
+    return { isValid: false, needsReview: false, reason: 'empty' };
+  }
+  const str = String(value).trim();
+  if (!str) {
+    return { isValid: false, needsReview: false, reason: 'empty' };
+  }
+
+  // Statutory numeric/currency/unit/date fields: validate syntax & flag incomplete/ambiguous fragments
+  if (fieldKey === 'mrp') {
+    const numMatch = str.match(/(\d+(?:,\d{3})*(?:\.\d{1,2})?)/);
+    const amount = numMatch ? parseFloat(numMatch[1].replace(/,/g, '')) : NaN;
+    const hasCurrency = /₹|rs\.?|inr/i.test(str);
+    if (!numMatch || isNaN(amount) || amount <= 0 || amount >= 100000 || !hasCurrency) {
+      return { isValid: false, needsReview: false, reason: 'malformed_or_zero_mrp' };
+    }
+    const isSingleDigitNoDecimal = amount < 10 && !/\.\d{1,2}/.test(str);
+    const needsReview = isSingleDigitNoDecimal || (Number(confidence || 0) > 0 && Number(confidence || 0) < 0.75);
+    return { isValid: true, needsReview, reason: isSingleDigitNoDecimal ? 'incomplete_single_digit_mrp' : null };
+  }
+
+  if (fieldKey === 'netQuantity') {
+    const qtyMatch = str.match(/^(\d+(?:\.\d+)?)\s*(kg|g|gm|gms|gram|grams|ml|l|ltr|ltrs|litre|liter|litres|liters|mg|pcs|pc|pieces|nos|units|unit)\b/i);
+    const amount = qtyMatch ? parseFloat(qtyMatch[1]) : NaN;
+    if (!qtyMatch || isNaN(amount) || amount <= 0) {
+      return { isValid: false, needsReview: false, reason: 'malformed_or_zero_quantity' };
+    }
+    const needsReview = Number(confidence || 0) > 0 && Number(confidence || 0) < 0.75;
+    return { isValid: true, needsReview, reason: null };
+  }
+
+  if (fieldKey === 'manufactureDate' || fieldKey === 'expiryDate') {
+    const numericDate = str.match(/^(\d{2})[\/.\-](\d{2,4})(?:[\/.\-](\d{2,4}))?$/);
+    if (numericDate) {
+      const first = parseInt(numericDate[1], 10);
+      const second = parseInt(numericDate[2], 10);
+      const validTwoPart = !numericDate[3] && first >= 1 && first <= 12;
+      const validThreePart = Boolean(numericDate[3]) && first >= 1 && first <= 31 && second >= 1 && second <= 12;
+      if (!validTwoPart && !validThreePart) {
+        return { isValid: false, needsReview: false, reason: 'invalid_calendar_date' };
+      }
+    } else if (
+      !/^(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s*[\/\-\s]?\s*\d{2,4}$/i.test(str) &&
+      !/^\d+\s*(?:months?|days?|years?)/i.test(str)
+    ) {
+      return { isValid: false, needsReview: false, reason: 'malformed_date_format' };
+    }
+    return { isValid: true, needsReview: Number(confidence || 0) > 0 && Number(confidence || 0) < 0.75, reason: null };
+  }
+
+  if (fieldKey === 'unitSalePrice') {
+    const hasRate = /\d+(?:\.\d+)?/.test(str) && parseFloat(str.match(/\d+(?:\.\d+)?/)[0]) > 0;
+    const hasCurrency = /₹|rs\.?|inr/i.test(str);
+    const hasUnit = /(?:per|\/)\s*(?:100\s*g|100\s*ml|kg|g|gm|ml|l|ltr|unit|pc)/i.test(str);
+    if (!hasRate || !hasCurrency || !hasUnit) {
+      return { isValid: false, needsReview: false, reason: 'malformed_unit_sale_price' };
+    }
+    return { isValid: true, needsReview: Number(confidence || 0) > 0 && Number(confidence || 0) < 0.75, reason: null };
+  }
+
+  if (fieldKey === 'countryOfOrigin') {
+    const needsReview = Number(confidence || 0) > 0 && Number(confidence || 0) < 0.75;
+    return { isValid: true, needsReview, reason: null };
+  }
+
+  // Consumer care is valid if it contains an email or >= 7-digit phone number
+  if (fieldKey === 'consumerCare') {
+    const hasEmail = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i.test(str);
+    const hasPhone = /(?:\d[\s\-().]*){7,}/.test(str);
+    if (hasEmail || hasPhone) {
+      return { isValid: true, needsReview: Number(confidence || 0) < 0.75, reason: null };
+    }
+  }
+
+  const nonSpace = str.replace(/\s+/g, '');
+  const alnumCount = (nonSpace.match(/[a-zA-Z0-9\u0900-\u097F]/g) || []).length;
+  const alphaCount = (nonSpace.match(/[a-zA-Z\u0900-\u097F]/g) || []).length;
+  const alnumRatio = nonSpace.length > 0 ? alnumCount / nonSpace.length : 0;
+
+  // Reject pure symbols, repeated underscores/dashes, or symbol-dominated OCR artifacts
+  if (alnumCount === 0 || alnumRatio < 0.50 || /_{2,}|—{2,}|={2,}|[»«]{1,}/.test(str)) {
+    return { isValid: false, needsReview: false, reason: 'symbol_or_artifact_dominated' };
+  }
+
+  const tokens = str.split(/\s+/).filter(Boolean);
+  const symbolTokens = tokens.filter((t) => t.replace(/[a-zA-Z0-9\u0900-\u097F]/g, '').length >= t.length);
+  if (tokens.length >= 2 && symbolTokens.length / tokens.length >= 0.30) {
+    return { isValid: false, needsReview: false, reason: 'excessive_symbol_tokens' };
+  }
+
+  if (fieldKey === 'brand') {
+    if (/[:;!?]$/.test(str)) {
+      return { isValid: false, needsReview: false, reason: 'trailing_punctuation_fragment' };
+    }
+    if (VALID_SHORT_BRAND_REGEX.test(str)) {
+      return { isValid: true, needsReview: Number(confidence || 0) < 0.75, reason: null };
+    }
+    if (alphaCount < 3) {
+      return { isValid: false, needsReview: false, reason: 'insufficient_alphabetic_content' };
+    }
+    const needsReview = Number(confidence || 0) < 0.75;
+    return { isValid: true, needsReview, reason: null };
+  }
+
+  if (fieldKey === 'productName') {
+    if (alphaCount < 3) {
+      return { isValid: false, needsReview: false, reason: 'insufficient_alphabetic_content' };
+    }
+    const shortFragCount = tokens.filter((t) => t.replace(/[^a-zA-Z]/g, '').length <= 2).length;
+    if (tokens.length >= 4 && shortFragCount / tokens.length > 0.50) {
+      return { isValid: false, needsReview: false, reason: 'fragment_dominated' };
+    }
+    const needsReview = Number(confidence || 0) < 0.75 || (tokens.length >= 4 && shortFragCount >= 2);
+    return { isValid: true, needsReview, reason: null };
+  }
+
+  // Manufacturer fallback check
+  const words = str.match(/[a-zA-Z\u0900-\u097F]{3,}/g) || [];
+  if (words.length < 2) {
+    return { isValid: false, needsReview: false, reason: 'insufficient_words' };
+  }
+  return { isValid: true, needsReview: Number(confidence || 0) < 0.75, reason: null };
+}
+
 /**
  * Distinguishes printed package MRP from online Blinkit selling prices,
  * discount prices, barcodes, phone numbers, and unrelated numbers.
@@ -182,7 +318,13 @@ export function extractMRP(text) {
     if (!isNonPriceIdentifier(rawDigits, pkgMatch[0]) && parsedMrpVal > 0 && parsedMrpVal < 100000) {
       packageMRP = `₹${rawDigits}`;
       originalValue = pkgMatch[0].trim();
-      confidence = 0.95;
+      const isSingleDigitNoDecimal = parsedMrpVal < 10 && !/\.\d{1,2}/.test(rawDigits);
+      if (isSingleDigitNoDecimal) {
+        isAmbiguous = true;
+        confidence = 0.65;
+      } else {
+        confidence = 0.95;
+      }
 
       // Check if raw text had an optical character fix
       if (/l\d+/i.test(text) && packageMRP) {
@@ -279,8 +421,8 @@ export function extractNetQuantity(text) {
     return u;
   };
 
-  // Boundary condition allows unspaced units (50g, 500ml, 1kg, 2L, 750ml, 100ge)
-  const boundary = '(?:\b|(?=[℮e\s\\.\\,\\/\\(\\)\\-]|[^a-z0-9]|$))';
+  // Boundary condition allows unspaced units (50g, 500ml, 1kg, 2L, 750ml, 100ge) while rejecting lot/serial hyphens (L-533)
+  const boundary = '(?=[℮e]|[^a-z0-9-]|-(?!\\d)|$)';
 
   // 1. Prioritize explicitly labeled Net Quantity / Weight / Volume lines
   const labeledQtyRegex = new RegExp(
@@ -326,6 +468,7 @@ export function extractNetQuantity(text) {
         // Unlabeled "mg" is micronutrient content; unlabeled small gram amounts (< 50g) without 'Net' prefix are nutrition facts/serving noise
         if (unit === 'mg') continue;
         if (unit === 'g' && numericVal < 50 && !/\b(?:net|qty|quantity|wt|weight|content)\b/i.test(line)) continue;
+        if (unit === 'L' && /\bL-\d+/i.test(line)) continue;
 
         return {
           value: `${match[1]} ${unit}`,
@@ -774,10 +917,48 @@ export function extractProductNameAndBrand(text) {
 
     // Reject candidates that have no commodity, no brand, and are not clean Title-Case phrases
     if (hasCommodity || hasBrand || (isTitleCase && best.score >= 55)) {
-      const brand = best.name.split(' ')[0] || null;
+      const nameCheck = assessDeclarationValueQuality('productName', best.name, best.confidence);
+      if (!nameCheck.isValid) {
+        return {
+          productName: {
+            value: null,
+            originalValue: best.name,
+            confidence: 0,
+            rejectedAsNoise: true,
+            rejectionReason: nameCheck.reason,
+          },
+          brand: { value: null, originalValue: null, confidence: 0 },
+        };
+      }
+
+      const brandMatch = best.name.match(recognizedBrandRegex);
+      const rawLeadToken = (best.name.split(' ')[0] || '').replace(/[,:;!?]+$/, '');
+      const candidateBrand = brandMatch ? brandMatch[0] : rawLeadToken;
+      const brandConf = Math.round(Math.min(0.80, best.confidence - 0.05) * 100) / 100;
+      const brandCheck = assessDeclarationValueQuality('brand', candidateBrand, brandConf);
+      const brandNeedsReview = brandCheck.needsReview || (nameCheck.needsReview && !brandMatch);
+
       return {
-        productName: { value: best.name, originalValue: best.name, confidence: best.confidence },
-        brand: { value: brand, originalValue: brand, confidence: Math.round(Math.min(0.80, best.confidence - 0.05) * 100) / 100 },
+        productName: {
+          value: best.name,
+          originalValue: best.name,
+          confidence: best.confidence,
+          ...(nameCheck.needsReview ? { manualVerificationRequired: true } : {}),
+        },
+        brand: brandCheck.isValid
+          ? {
+              value: candidateBrand,
+              originalValue: candidateBrand,
+              confidence: brandConf,
+              ...(brandNeedsReview ? { manualVerificationRequired: true } : {}),
+            }
+          : {
+              value: null,
+              originalValue: candidateBrand,
+              confidence: 0,
+              rejectedAsNoise: true,
+              rejectionReason: brandCheck.reason,
+            },
       };
     }
   }

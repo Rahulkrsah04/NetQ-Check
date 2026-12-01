@@ -1,7 +1,14 @@
 // ============================================================
 // NetQ Check — Authentication & Role-Based Access Service
-// Abstracted Auth service supporting Inspectors, Supervisors & Admins
+// Server-backed session/token authentication + client RBAC guards
 // ============================================================
+
+import {
+  buildAuthedFetchOptions,
+  clearSessionToken,
+  resolveBackendBaseUrl,
+  setSessionToken,
+} from './sessionToken.js';
 
 export const ROLES = {
   INSPECTOR: 'INSPECTOR',
@@ -41,6 +48,57 @@ export const DEMO_USERS = [
 
 const AUTH_STORAGE_KEY = 'netq_auth_user_v4';
 
+function isBrowserHttpRuntime() {
+  return (
+    typeof window !== 'undefined' &&
+    window.location &&
+    (window.location.protocol === 'http:' || window.location.protocol === 'https:')
+  );
+}
+
+function saveSessionUser(user, rememberMe = true, token = null) {
+  localStorage.removeItem(AUTH_STORAGE_KEY);
+  sessionStorage.removeItem(AUTH_STORAGE_KEY);
+  if (user) {
+    const storage = rememberMe ? localStorage : sessionStorage;
+    storage.setItem(AUTH_STORAGE_KEY, JSON.stringify(user));
+  }
+  if (token) {
+    setSessionToken(token, rememberMe);
+  }
+}
+
+async function postAuthJson(endpoint, body, fetchImpl = fetch) {
+  const baseUrl = resolveBackendBaseUrl(
+    typeof import.meta !== 'undefined' ? import.meta.env?.VITE_PYTHON_BACKEND_URL : ''
+  );
+  let response;
+  try {
+    response = await fetchImpl(
+      `${baseUrl}${endpoint}`,
+      buildAuthedFetchOptions({
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      })
+    );
+  } catch {
+    throw new Error('Authentication server is unreachable. Please ensure the NetQ backend is running.');
+  }
+
+  let data = null;
+  try {
+    data = await response.json();
+  } catch {
+    data = null;
+  }
+
+  if (!response.ok || !data?.success) {
+    throw new Error(data?.error || `Authentication failed (HTTP ${response.status}).`);
+  }
+  return data;
+}
+
 /**
  * Get currently authenticated user from session/storage
  */
@@ -55,13 +113,61 @@ export function getCurrentUser() {
 }
 
 /**
- * Authenticate user by email & password or demo credentials
+ * Verify current browser session with Python backend (/api/auth/me).
+ */
+export async function fetchServerSession(fetchImpl = fetch) {
+  if (!isBrowserHttpRuntime()) {
+    return { authenticated: Boolean(getCurrentUser()), user: getCurrentUser(), demoAuthEnabled: true };
+  }
+  const baseUrl = resolveBackendBaseUrl(
+    typeof import.meta !== 'undefined' ? import.meta.env?.VITE_PYTHON_BACKEND_URL : ''
+  );
+  try {
+    const response = await fetchImpl(
+      `${baseUrl}/api/auth/me`,
+      buildAuthedFetchOptions({ method: 'GET' })
+    );
+    if (!response.ok) {
+      return { authenticated: false, user: null, demoAuthEnabled: false };
+    }
+    const data = await response.json();
+    if (data?.authenticated && data?.user) {
+      const remember = Boolean(localStorage.getItem(AUTH_STORAGE_KEY)) || !sessionStorage.getItem(AUTH_STORAGE_KEY);
+      saveSessionUser(data.user, remember, null);
+      return data;
+    }
+    localStorage.removeItem(AUTH_STORAGE_KEY);
+    sessionStorage.removeItem(AUTH_STORAGE_KEY);
+    clearSessionToken();
+    return {
+      authenticated: false,
+      user: null,
+      demoAuthEnabled: Boolean(data?.demoAuthEnabled),
+    };
+  } catch {
+    return { authenticated: Boolean(getCurrentUser()), user: getCurrentUser(), demoAuthEnabled: false };
+  }
+}
+
+/**
+ * Authenticate user by email & password against server SQLite store (browser)
+ * or synchronous test fixture (Node.js unit test environment).
  */
 export async function loginUser(email, password, rememberMe = true, roleOverride = null) {
   if (!email || !password) throw new Error('Please provide email and password');
   if (password.length < 6) throw new Error('Password must be at least 6 characters');
 
-  // Match demo user or create session with role
+  if (isBrowserHttpRuntime()) {
+    const data = await postAuthJson('/api/auth/login', {
+      email: email.trim().toLowerCase(),
+      password,
+      ...(roleOverride ? { role: roleOverride } : {}),
+    });
+    saveSessionUser(data.user, rememberMe, data.token);
+    return data.user;
+  }
+
+  // Offline unit-test compatibility branch (Node.js without window)
   const cleanEmail = email.trim().toLowerCase();
   const matchedDemo = DEMO_USERS.find(u => u.email.toLowerCase() === cleanEmail);
 
@@ -77,17 +183,62 @@ export async function loginUser(email, password, rememberMe = true, roleOverride
     badgeNumber: `LMI-${Math.floor(Math.random() * 9000 + 1000)}`,
   };
 
-  const storage = rememberMe ? localStorage : sessionStorage;
-  storage.setItem(AUTH_STORAGE_KEY, JSON.stringify(user));
+  saveSessionUser(user, rememberMe, null);
   return user;
 }
 
 /**
- * Log out user session
+ * Sign in via server-side academic demo login endpoint (/api/auth/demo-login).
+ */
+export async function loginWithDemoRole(role = ROLES.INSPECTOR, rememberMe = true) {
+  const data = await postAuthJson('/api/auth/demo-login', { role });
+  saveSessionUser(data.user, rememberMe, data.token);
+  return data.user;
+}
+
+/**
+ * Register a new field inspector account cleanly via POST /api/auth/register.
+ */
+export async function registerInspectorUser(email, password, name, rememberMe = true) {
+  if (!email || !password) throw new Error('Please provide email and password');
+  if (password.length < 6) throw new Error('Password must be at least 6 characters');
+
+  if (isBrowserHttpRuntime()) {
+    const data = await postAuthJson('/api/auth/register', {
+      email: email.trim().toLowerCase(),
+      password,
+      name: (name || '').trim(),
+    });
+    saveSessionUser(data.user, rememberMe, data.token);
+    return data.user;
+  }
+
+  return loginUser(email, password, rememberMe, ROLES.INSPECTOR);
+}
+
+/**
+ * Switch active role on the server (validates privilege hierarchy server-side).
+ */
+export async function switchServerRole(targetRole) {
+  const data = await postAuthJson('/api/auth/switch-role', { role: targetRole });
+  const remember = Boolean(localStorage.getItem(AUTH_STORAGE_KEY)) || !sessionStorage.getItem(AUTH_STORAGE_KEY);
+  saveSessionUser(data.user, remember, data.token);
+  return data.user;
+}
+
+/**
+ * Log out user session (both server cookie/token revocation and local storage)
  */
 export function logoutUser() {
+  if (isBrowserHttpRuntime()) {
+    const baseUrl = resolveBackendBaseUrl(
+      typeof import.meta !== 'undefined' ? import.meta.env?.VITE_PYTHON_BACKEND_URL : ''
+    );
+    fetch(`${baseUrl}/api/auth/logout`, buildAuthedFetchOptions({ method: 'POST' })).catch(() => {});
+  }
   localStorage.removeItem(AUTH_STORAGE_KEY);
   sessionStorage.removeItem(AUTH_STORAGE_KEY);
+  clearSessionToken();
 }
 
 /**

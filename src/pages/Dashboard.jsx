@@ -1,44 +1,100 @@
 // ============================================================
-// NetQ Check — Executive Inspection Dashboard
-// Real database-derived stats, charts & recent inspection records
+// NetQ Check — Legal Metrology Product Inspection Portal
+// Inspection-centric dashboard using real repository records
 // ============================================================
 
-import React, { useState } from 'react';
+import React from 'react';
 import { Link } from 'react-router-dom';
 import {
-  Camera, TrendingUp, Package,
-  ArrowRight, Clock, CheckCircle, XCircle, AlertTriangle, ShieldCheck, PieChart as PieIcon, Eye, ToggleLeft, ToggleRight
+  Camera,
+  ClipboardList,
+  CheckCircle,
+  XCircle,
+  AlertTriangle,
+  Eye,
+  ArrowRight,
+  Clock,
 } from 'lucide-react';
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from 'recharts';
+import { format } from 'date-fns';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { getDashboardMetrics } from '../services/analytics/dashboardAnalyticsService';
-import { DEMO_SCANS, CHART_DATA } from '../data/mockData';
+import { getAllScans } from '../services/repositories/scanRepository';
+import { getAllAssessments } from '../services/repositories/assessmentRepository';
+import { getAllProducts } from '../services/repositories/productRepository';
 import { useAuth } from '../contexts/AuthContext';
-import { format } from 'date-fns';
 
-const getGreeting = () => {
-  const hour = new Date().getHours();
-  if (hour < 12) return 'Good Morning 👋';
-  if (hour < 17) return 'Good Afternoon 👋';
-  return 'Good Evening 👋';
-};
+function resolveFieldText(field, fallback = '—') {
+  if (field === null || field === undefined) return fallback;
+  if (typeof field === 'object') {
+    const candidate = field.value ?? field.normalizedValue ?? field.originalValue;
+    return candidate && String(candidate).trim() !== '' ? String(candidate).trim() : fallback;
+  }
+  const str = String(field).trim();
+  return str !== '' ? str : fallback;
+}
 
 export default function Dashboard() {
   const { user } = useAuth();
-  const [demoMode, setDemoMode] = useState(false);
-
   const metrics = getDashboardMetrics();
+  const scans = getAllScans();
+  const assessments = getAllAssessments();
+  const products = getAllProducts();
 
-  const statCards = demoMode ? [
-    { label: 'Total Products', value: 3, icon: Package, iconBg: 'bg-blue-100 text-blue-700', delta: 'Demo Catalog' },
-    { label: 'Compliant Scans', value: 1, icon: CheckCircle, iconBg: 'bg-green-100 text-teal-700', delta: '33% Pass Rate' },
-    { label: 'Non-Compliant Scans', value: 1, icon: XCircle, iconBg: 'bg-red-100 text-red-700', delta: '33% Failure Rate' },
-    { label: 'Needs Review', value: 1, icon: AlertTriangle, iconBg: 'bg-amber-100 text-amber-700', delta: '33% Pending Review' },
-  ] : [
-    { label: 'Total Products', value: metrics.totalProducts, icon: Package, iconBg: 'bg-blue-100 text-blue-700', delta: 'Registered Products' },
-    { label: 'Compliant Scans', value: metrics.compliantCount, icon: CheckCircle, iconBg: 'bg-green-100 text-teal-700', delta: `${metrics.complianceRate}% Pass Rate` },
-    { label: 'Non-Compliant Scans', value: metrics.nonCompliantCount, icon: XCircle, iconBg: 'bg-red-100 text-red-700', delta: 'Mandatory Non-Compliance' },
-    { label: 'Needs Review', value: metrics.needsReviewCount, icon: AlertTriangle, iconBg: 'bg-amber-100 text-amber-700', delta: 'Officer Review Required' },
+  const inspectionRecords = scans.map((scan) => {
+    const assessment = assessments.find((a) => String(a.scanId) === String(scan.scanId));
+    const product = products.find((p) => String(p.productId) === String(scan.productId));
+
+    const productName =
+      resolveFieldText(product?.productName, '') ||
+      resolveFieldText(scan.normalizedData?.productName, '') ||
+      resolveFieldText(scan.rawOCRData?.productName, '') ||
+      'Unlabeled Package';
+
+    const brand =
+      resolveFieldText(scan.normalizedData?.brand, '') ||
+      resolveFieldText(product?.brand, '') ||
+      '—';
+
+    const status = assessment?.overallStatus || scan.status || 'NEEDS_REVIEW';
+
+    return {
+      scanId: scan.scanId,
+      assessmentId: assessment?.assessmentId || scan.assessmentId || scan.scanId,
+      productName,
+      brand,
+      createdAt: scan.createdAt,
+      status,
+    };
+  });
+
+  const recentInspections = inspectionRecords.slice(0, 8);
+  const pendingReviews = inspectionRecords.filter((item) => item.status === 'NEEDS_REVIEW');
+
+  const summaryCards = [
+    {
+      label: 'Total Inspections',
+      value: metrics.totalInspections,
+      icon: ClipboardList,
+      iconClass: 'bg-[#0F766E]/10 dark:bg-[#0F766E]/25 text-[#0F766E] dark:text-[#2DD4BF] border border-[#0F766E]/25',
+    },
+    {
+      label: 'Compliant',
+      value: metrics.compliantCount,
+      icon: CheckCircle,
+      iconClass: 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800/60',
+    },
+    {
+      label: 'Non-Compliant',
+      value: metrics.nonCompliantCount,
+      icon: XCircle,
+      iconClass: 'bg-red-50 dark:bg-red-950/50 text-red-700 dark:text-red-300 border border-red-200 dark:border-red-800/60',
+    },
+    {
+      label: 'Needs Review',
+      value: metrics.needsReviewCount,
+      icon: AlertTriangle,
+      iconClass: 'bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60',
+    },
   ];
 
   return (
@@ -46,138 +102,62 @@ export default function Dashboard() {
       {/* Page Header */}
       <div className="page-header">
         <div>
-          <div className="text-xs font-semibold text-primary uppercase tracking-wider mb-0.5">
-            {getGreeting()}
-          </div>
-          <h1 className="page-title">
-            {user?.displayName ? `Welcome, ${user.displayName}` : 'Compliance Overview'}
-          </h1>
+          <h1 className="page-title">Inspection Overview</h1>
           <p className="page-desc">
-            Platform Inspection Analytics & Mandatory Declarations Intelligence ({user?.role || 'INSPECTOR'})
+            Monitor product inspections and review compliance results.
+            {user?.role ? ` · ${user.role}` : ''}
           </p>
         </div>
 
-        <div className="flex items-center gap-3 flex-wrap">
-          {/* Demo Mode Toggle */}
-          <button
-            onClick={() => setDemoMode(!demoMode)}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 border transition ${
-              demoMode
-                ? 'bg-purple-50 text-purple-800 border-purple-300'
-                : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-            }`}
-          >
-            {demoMode ? <ToggleRight className="w-4 h-4 text-purple-600" /> : <ToggleLeft className="w-4 h-4 text-slate-400" />}
-            {demoMode ? 'Demo Mode Active' : 'Live Platform Data'}
-          </button>
-
-          <Link to="/scan" id="dashboard-scan-btn" className="btn btn-primary shadow-sm flex items-center gap-1.5">
-            <Camera className="w-4 h-4" />
-            New Inspection Scan
-          </Link>
-        </div>
+        <Link
+          to="/scan"
+          id="dashboard-scan-btn"
+          className="btn btn-primary shadow-sm flex items-center gap-2"
+        >
+          <Camera className="w-4 h-4" />
+          Start New Inspection
+        </Link>
       </div>
 
-      {/* Stat Cards */}
+      {/* Compact Summary Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {statCards.map((stat, i) => (
-          <div key={i} className="stat-card card">
-            <div className="flex items-start justify-between">
+        {summaryCards.map((card) => (
+          <div key={card.label} className="stat-card card py-4">
+            <div className="flex items-center justify-between gap-3">
               <div>
-                <div className="stat-label">{stat.label}</div>
-                <div className="stat-value mt-1">{stat.value}</div>
+                <div className="stat-label">{card.label}</div>
+                <div className="stat-value mt-1">{card.value}</div>
               </div>
-              <div className={`stat-icon ${stat.iconBg}`}>
-                <stat.icon className="w-5 h-5" />
+              <div className={`stat-icon ${card.iconClass}`}>
+                <card.icon className="w-5 h-5" />
               </div>
             </div>
-            <div className="text-xs font-medium text-slate-500 mt-2">{stat.delta}</div>
           </div>
         ))}
       </div>
 
-      {/* Content Grid */}
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
-        {/* Compliance Trend Chart */}
-        <div className="xl:col-span-2 card">
-          <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
-            <div>
-              <h2 className="section-title text-base">Compliance Trend Analytics</h2>
-              <p className="section-subtitle">Monthly inspection outcomes distribution</p>
-            </div>
-            <div className="flex gap-3 text-xs">
-              <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-sm bg-teal-600 inline-block" /> Compliant</span>
-              <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-sm bg-red-600 inline-block" /> Non-Compliant</span>
-              <span className="flex items-center gap-1"><span className="w-2.5 h-2.5 rounded-sm bg-amber-500 inline-block" /> Needs Review</span>
-            </div>
-          </div>
-
-          <ResponsiveContainer width="100%" height={220}>
-            <BarChart data={demoMode ? CHART_DATA : [
-              { month: 'Current', compliant: metrics.compliantCount, nonCompliant: metrics.nonCompliantCount, review: metrics.needsReviewCount }
-            ]} barSize={18}>
-              <CartesianGrid strokeDasharray="3 3" stroke="#F3F4F6" />
-              <XAxis dataKey="month" tick={{ fontSize: 11, fill: '#6B7280' }} axisLine={false} tickLine={false} />
-              <YAxis tick={{ fontSize: 11, fill: '#6B7280' }} axisLine={false} tickLine={false} />
-              <Tooltip
-                contentStyle={{ fontSize: 12, border: '1px solid #E5E7EB', borderRadius: 8, boxShadow: '0 4px 12px rgba(0,0,0,0.08)' }}
-              />
-              <Bar dataKey="compliant" fill="#0F766E" radius={[3, 3, 0, 0]} name="Compliant" />
-              <Bar dataKey="nonCompliant" fill="#DC2626" radius={[3, 3, 0, 0]} name="Non-Compliant" />
-              <Bar dataKey="review" fill="#F59E0B" radius={[3, 3, 0, 0]} name="Needs Review" />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
-
-        {/* Quick Actions */}
-        <div className="card">
-          <h2 className="section-title text-base mb-4">Quick Platform Actions</h2>
-          <div className="space-y-2">
-            {[
-              { to: '/scan', icon: Camera, label: 'Scan Commodity', desc: 'Upload or capture label', color: 'text-teal-700 bg-teal-50' },
-              { to: '/history', icon: Clock, label: 'Inspection History', desc: 'Browse database records', color: 'text-blue-700 bg-blue-50' },
-              { to: '/products', icon: Package, label: 'Products Master Catalog', desc: 'View product timelines', color: 'text-purple-700 bg-purple-50' },
-              { to: '/rules', icon: ShieldCheck, label: 'Compliance Rules', desc: 'Legal Metrology 2011 repository', color: 'text-emerald-700 bg-emerald-50' },
-            ].map((action, i) => (
-              <Link
-                key={i}
-                to={action.to}
-                className="flex items-center gap-3 p-3 rounded-xl border border-slate-200 hover:border-teal-500 hover:shadow-sm transition-all"
-              >
-                <div className={`w-9 h-9 rounded-lg flex items-center justify-center ${action.color}`}>
-                  <action.icon className="w-4 h-4" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-xs font-bold text-slate-900">{action.label}</div>
-                  <div className="text-[11px] text-slate-500">{action.desc}</div>
-                </div>
-                <ArrowRight className="w-4 h-4 text-slate-300 ml-auto flex-shrink-0" />
-              </Link>
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* Recent Inspections Table */}
+      {/* Main Section: Recent Inspections */}
       <div className="card">
-        <div className="flex items-center justify-between mb-4">
+        <div className="flex items-center justify-between gap-3 mb-4 flex-wrap">
           <div>
             <h2 className="section-title text-base">Recent Inspections</h2>
-            <p className="section-subtitle">Real database inspection records</p>
+            <p className="section-subtitle">Latest commodity compliance records</p>
           </div>
-          <Link to="/history" className="btn btn-secondary btn-sm flex items-center gap-1">
-            View All History
+          <Link to="/history" className="btn btn-secondary btn-sm flex items-center gap-1.5">
+            Inspection History
             <ArrowRight className="w-3.5 h-3.5" />
           </Link>
         </div>
 
-        {metrics.isEmpty && !demoMode ? (
-          <div className="text-center py-10 border-2 border-dashed border-slate-200 rounded-xl">
-            <Camera className="w-10 h-10 text-slate-300 mx-auto mb-2" />
-            <h3 className="font-semibold text-slate-800 text-sm">No inspections yet</h3>
-            <p className="text-xs text-slate-500 mt-1 mb-3">Scan your first commodity label to record persistent inspection data.</p>
+        {recentInspections.length === 0 ? (
+          <div className="text-center py-12 border border-dashed border-[var(--color-border)] rounded-lg bg-[var(--bg-secondary)]">
+            <ClipboardList className="w-9 h-9 text-[var(--text-secondary)]/60 mx-auto mb-2.5" />
+            <h3 className="font-semibold text-[var(--text-primary)] text-sm">No inspections recorded yet</h3>
+            <p className="text-xs text-[var(--text-secondary)] mt-1 mb-4 max-w-sm mx-auto">
+              Start a new label inspection to extract declarations and record a compliance assessment.
+            </p>
             <Link to="/scan" className="btn btn-primary btn-sm">
-              Start Scan Now
+              Start New Inspection
             </Link>
           </div>
         ) : (
@@ -185,38 +165,87 @@ export default function Dashboard() {
             <table className="data-table text-xs">
               <thead>
                 <tr>
-                  <th>Inspection ID</th>
                   <th>Product Name</th>
-                  <th>Category</th>
-                  <th>Date</th>
-                  <th>Status</th>
+                  <th>Brand</th>
+                  <th>Inspection ID</th>
+                  <th>Inspection Date</th>
+                  <th>Compliance Status</th>
                   <th>Action</th>
                 </tr>
               </thead>
               <tbody>
-                {(demoMode ? DEMO_SCANS : metrics.recentInspections).map(scan => (
-                  <tr key={scan.scanId || scan.id}>
-                    <td className="font-mono text-teal-800 font-bold">{scan.scanId || scan.id}</td>
-                    <td className="font-bold text-slate-900">{scan.productName}</td>
-                    <td><span className="bg-slate-100 text-slate-700 px-2 py-0.5 rounded font-semibold text-[11px]">{scan.category}</span></td>
-                    <td className="text-slate-500">
-                      {scan.createdAt ? format(new Date(scan.createdAt), 'dd MMM yyyy, HH:mm') : scan.scanDate}
+                {recentInspections.map((item) => (
+                  <tr key={item.scanId}>
+                    <td className="font-semibold text-[var(--text-primary)]">{item.productName}</td>
+                    <td className="text-[var(--text-secondary)]">{item.brand}</td>
+                    <td className="font-mono text-[var(--text-primary)] font-semibold whitespace-nowrap">{item.scanId}</td>
+                    <td className="text-[var(--text-secondary)] whitespace-nowrap">
+                      {item.createdAt ? format(new Date(item.createdAt), 'dd MMM yyyy, HH:mm') : '—'}
                     </td>
                     <td>
-                      <StatusBadge status={scan.assessmentStatus || scan.status || scan.overallStatus} size="sm" />
+                      <StatusBadge status={item.status} size="sm" />
                     </td>
                     <td>
                       <Link
-                        to={`/result/${scan.assessmentId || scan.scanId || scan.id}`}
-                        className="text-xs text-teal-700 hover:underline font-bold flex items-center gap-1"
+                        to={`/result/${item.assessmentId}`}
+                        className="inline-flex items-center gap-1 text-xs text-[#0F766E] dark:text-[#2DD4BF] hover:underline font-semibold whitespace-nowrap"
                       >
-                        <Eye className="w-3.5 h-3.5" /> View Assessment
+                        <Eye className="w-3.5 h-3.5" />
+                        View Details
                       </Link>
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
+          </div>
+        )}
+      </div>
+
+      {/* Pending Reviews Section */}
+      <div className="card">
+        <div className="flex items-center justify-between gap-2 mb-4">
+          <div>
+            <h2 className="section-title text-base">Pending Reviews</h2>
+            <p className="section-subtitle">Inspections requiring manual review</p>
+          </div>
+          <span className="text-xs font-mono font-semibold px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-950/50 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60">
+            {pendingReviews.length}
+          </span>
+        </div>
+
+        {pendingReviews.length === 0 ? (
+          <div className="text-center py-8 border border-dashed border-[var(--color-border)] rounded-lg bg-[var(--bg-secondary)]">
+            <Clock className="w-7 h-7 text-[var(--text-secondary)]/60 mx-auto mb-2" />
+            <p className="text-xs font-medium text-[var(--text-primary)]">No pending reviews</p>
+            <p className="text-[11px] text-[var(--text-secondary)] mt-1">
+              All recorded inspections have completed status determinations.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
+            {pendingReviews.slice(0, 6).map((item) => (
+              <div
+                key={item.scanId}
+                className="p-3 rounded-lg border border-[var(--color-border)] bg-[var(--bg-secondary)] flex items-center justify-between gap-3"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="text-xs font-semibold text-[var(--text-primary)] truncate">
+                    {item.productName}
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <StatusBadge status={item.status} size="sm" />
+                    <span className="text-[11px] font-mono text-[var(--text-secondary)]">{item.scanId}</span>
+                  </div>
+                </div>
+                <Link
+                  to={`/result/${item.assessmentId}`}
+                  className="btn btn-secondary btn-sm text-xs flex-shrink-0"
+                >
+                  Review
+                </Link>
+              </div>
+            ))}
           </div>
         )}
       </div>

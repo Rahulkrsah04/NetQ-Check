@@ -5,44 +5,45 @@ import Sidebar from '../components/navigation/Sidebar';
 import { useAuth } from '../contexts/AuthContext';
 import { Menu, LogOut, Settings, ChevronDown } from 'lucide-react';
 import Logo from '../components/ui/Logo';
+import ThemeToggle from '../components/ui/ThemeToggle';
 import toast from 'react-hot-toast';
 import ErrorBoundary from '../components/error/ErrorBoundary';
 
 export function PublicLayout() {
   return (
-    <div className="min-h-screen bg-background">
+    <div className="min-h-screen bg-[var(--bg-main)] text-[var(--text-primary)] transition-colors">
       <Navbar />
       <main>
         <Outlet />
       </main>
-      <footer className="bg-navy text-white py-10 mt-16">
+      <footer className="bg-[var(--bg-card)] border-t border-[var(--color-border)] text-[var(--text-primary)] py-10 mt-16 transition-colors">
         <div className="page-container">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
             <div>
               <div className="mb-3">
-                <Logo size="md" light={true} showTagline={true} />
+                <Logo size="md" showTagline={true} />
               </div>
-              <p className="text-white/50 text-xs leading-relaxed">
+              <p className="text-[var(--text-secondary)] text-xs leading-relaxed">
                 Smart Compliance & Inspection System for Packaged Commodities. Automated preliminary screening under Legal Metrology (Packaged Commodities) Rules, 2011.
               </p>
             </div>
             <div>
-              <h4 className="font-semibold text-sm mb-3">Quick Links</h4>
-              <ul className="space-y-1.5 text-xs text-white/50">
-                <li><Link to="/" className="hover:text-white transition-colors">Home</Link></li>
-                <li><Link to="/how-it-works" className="hover:text-white transition-colors">How It Works</Link></li>
-                <li><Link to="/compliance-rules" className="hover:text-white transition-colors">Compliance Rules</Link></li>
-                <li><Link to="/login" className="hover:text-white transition-colors">Login</Link></li>
+              <h4 className="font-semibold text-sm text-[var(--text-primary)] mb-3">Quick Links</h4>
+              <ul className="space-y-1.5 text-xs text-[var(--text-secondary)]">
+                <li><Link to="/" className="hover:text-[#0F766E] dark:hover:text-[#2DD4BF] transition-colors">Home</Link></li>
+                <li><Link to="/how-it-works" className="hover:text-[#0F766E] dark:hover:text-[#2DD4BF] transition-colors">How It Works</Link></li>
+                <li><Link to="/compliance-rules" className="hover:text-[#0F766E] dark:hover:text-[#2DD4BF] transition-colors">Compliance Rules</Link></li>
+                <li><Link to="/login" className="hover:text-[#0F766E] dark:hover:text-[#2DD4BF] transition-colors">Login</Link></li>
               </ul>
             </div>
             <div>
-              <h4 className="font-semibold text-sm mb-3">Legal Notice</h4>
-              <p className="text-white/40 text-xs leading-relaxed">
+              <h4 className="font-semibold text-sm text-[var(--text-primary)] mb-3">Legal Notice</h4>
+              <p className="text-[var(--text-secondary)] text-xs leading-relaxed">
                 This tool provides automated preliminary screening only. It does not constitute legal advice. Final determination requires verification against applicable rules and inspection by a qualified officer.
               </p>
             </div>
           </div>
-          <div className="border-t border-white/10 mt-8 pt-6 text-center text-xs text-white/30">
+          <div className="border-t border-[var(--color-border)] mt-8 pt-6 text-center text-xs text-[var(--text-secondary)]">
             © 2026 NetQ Check. Built for compliance professionals. All rights reserved.
           </div>
         </div>
@@ -100,12 +101,12 @@ function DashboardTopbar({ onOpenMobile }) {
   };
 
   return (
-    <header className="h-16 bg-white border-b border-border px-4 sm:px-6 flex items-center justify-between sticky top-0 z-40">
+    <header className="h-16 bg-[var(--bg-card)] border-b border-[var(--color-border)] px-4 sm:px-6 flex items-center justify-between sticky top-0 z-40 transition-colors">
       <div className="flex items-center gap-3">
         {/* Mobile: Hamburger toggle */}
         <button
           onClick={onOpenMobile}
-          className="lg:hidden text-navy hover:text-primary p-1.5 rounded-lg border border-border"
+          className="lg:hidden text-[var(--text-primary)] hover:text-[#0F766E] p-1.5 rounded-lg border border-[var(--color-border)] bg-[var(--bg-elevated)]"
           aria-label="Open sidebar menu"
           id="mobile-hamburger-btn"
         >
@@ -118,24 +119,29 @@ function DashboardTopbar({ onOpenMobile }) {
         </div>
       </div>
 
-      {/* User profile & Logout bar */}
+      {/* Theme Toggle, User profile & Logout bar */}
       <div className="flex items-center gap-2.5 sm:gap-3">
+        <ThemeToggle />
+
+        {/* Vertical divider */}
+        <div className="h-6 w-px bg-[var(--color-border)] hidden sm:block" />
+
         {/* User profile with dropdown toggle */}
         <div className="relative">
           <button
             onClick={() => setDropdownOpen(!dropdownOpen)}
-            className="flex items-center gap-2 p-1 sm:p-1.5 rounded-lg hover:bg-slate-50 transition-colors focus:outline-none"
+            className="flex items-center gap-2 p-1 sm:p-1.5 rounded-lg hover:bg-[var(--bg-elevated)] transition-colors focus:outline-none"
             id="topbar-user-menu-btn"
             title="User Profile Menu"
           >
             <div className="text-right hidden sm:block">
-              <div className="text-xs font-semibold text-navy">{user?.displayName || 'User'}</div>
-              <div className="text-[10px] font-semibold text-teal-600 uppercase tracking-wider">{user?.role || 'Inspector'}</div>
+              <div className="text-xs font-semibold text-[var(--text-primary)]">{user?.displayName || 'User'}</div>
+              <div className="text-[10px] font-semibold text-[var(--text-secondary)] uppercase tracking-wider">{user?.role || 'Inspector'}</div>
             </div>
-            <div className="w-9 h-9 rounded-full bg-teal-50 border border-teal-200/80 flex items-center justify-center text-teal-700 font-bold text-sm shadow-xs">
+            <div className="w-9 h-9 rounded-full bg-[#0F766E]/15 border border-[#0F766E]/35 flex items-center justify-center text-[#0F766E] dark:text-[#2DD4BF] font-bold text-sm">
               {user?.displayName?.charAt(0) || 'U'}
             </div>
-            <ChevronDown className="w-3.5 h-3.5 text-slate-400 hidden sm:block" />
+            <ChevronDown className="w-3.5 h-3.5 text-[var(--text-secondary)] hidden sm:block" />
           </button>
 
           {/* User Dropdown Menu */}
@@ -145,11 +151,11 @@ function DashboardTopbar({ onOpenMobile }) {
                 className="fixed inset-0 z-40"
                 onClick={() => setDropdownOpen(false)}
               />
-              <div className="absolute right-0 mt-2 w-56 bg-white rounded-xl shadow-lg border border-slate-200 py-1.5 z-50 animate-fade-in">
-                <div className="px-3.5 py-2.5 border-b border-slate-100">
-                  <div className="text-xs font-bold text-slate-800 truncate">{user?.displayName}</div>
-                  <div className="text-[11px] text-slate-500 font-mono truncate">{user?.email}</div>
-                  <span className="inline-block mt-1 px-2 py-0.5 text-[10px] font-semibold text-teal-700 bg-teal-50 border border-teal-200/60 rounded">
+              <div className="absolute right-0 mt-2 w-56 bg-[var(--bg-card)] rounded-lg shadow-card-hover border border-[var(--color-border)] py-1.5 z-50 animate-fade-in">
+                <div className="px-3.5 py-2.5 border-b border-[var(--color-border)]">
+                  <div className="text-xs font-bold text-[var(--text-primary)] truncate">{user?.displayName}</div>
+                  <div className="text-[11px] text-[var(--text-secondary)] font-mono truncate">{user?.email}</div>
+                  <span className="inline-block mt-1 px-2 py-0.5 text-[10px] font-semibold text-[#0F766E] dark:text-[#2DD4BF] bg-[#0F766E]/10 dark:bg-[#0F766E]/25 border border-[#0F766E]/30 rounded">
                     {user?.role}
                   </span>
                 </div>
@@ -157,20 +163,20 @@ function DashboardTopbar({ onOpenMobile }) {
                   <Link
                     to="/settings"
                     onClick={() => setDropdownOpen(false)}
-                    className="flex items-center gap-2 px-3.5 py-2 text-xs text-slate-700 hover:bg-slate-50 transition-colors"
+                    className="flex items-center gap-2 px-3.5 py-2 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors"
                   >
-                    <Settings className="w-3.5 h-3.5 text-slate-400" />
+                    <Settings className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
                     <span>Account Settings</span>
                   </Link>
                 </div>
-                <div className="border-t border-slate-100 pt-1">
+                <div className="border-t border-[var(--color-border)] pt-1">
                   <button
                     onClick={() => {
                       setDropdownOpen(false);
                       handleLogout();
                     }}
                     id="topbar-dropdown-logout-btn"
-                    className="flex items-center gap-2 w-full px-3.5 py-2 text-xs font-medium text-red-600 hover:bg-red-50 transition-colors"
+                    className="flex items-center gap-2 w-full px-3.5 py-2 text-xs font-medium text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors"
                   >
                     <LogOut className="w-3.5 h-3.5" />
                     <span>Sign Out</span>
@@ -182,16 +188,16 @@ function DashboardTopbar({ onOpenMobile }) {
         </div>
 
         {/* Vertical divider */}
-        <div className="h-6 w-px bg-slate-200" />
+        <div className="h-6 w-px bg-[var(--color-border)]" />
 
         {/* Logout Bar Button */}
         <button
           onClick={handleLogout}
           id="topbar-logout-btn"
-          className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:text-red-600 bg-slate-50 hover:bg-red-50 border border-slate-200 hover:border-red-200 rounded-lg transition-all shadow-2xs"
+          className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:text-red-600 dark:hover:text-red-400 bg-[var(--bg-elevated)] hover:bg-red-50 dark:hover:bg-red-950/30 border border-[var(--color-border)] hover:border-red-300 dark:hover:border-red-800 rounded-lg transition-colors"
           title="Sign Out of NetQ Check"
         >
-          <LogOut className="w-3.5 h-3.5 text-slate-500" />
+          <LogOut className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
           <span className="font-medium">Logout</span>
         </button>
       </div>
@@ -207,42 +213,39 @@ export function DashboardLoadingSkeleton() {
       aria-label="Loading workspace content"
       aria-live="polite"
     >
-      {/* Header bar skeleton */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-border/50">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-[var(--color-border)]">
         <div className="space-y-2">
-          <div className="h-7 w-48 bg-slate-200 dark:bg-slate-700/60 rounded-lg" />
-          <div className="h-4 w-72 bg-slate-100 dark:bg-slate-800/60 rounded" />
+          <div className="h-7 w-48 bg-[var(--bg-elevated)] rounded-lg" />
+          <div className="h-4 w-72 bg-[var(--bg-card)] rounded" />
         </div>
-        <div className="h-9 w-32 bg-slate-200 dark:bg-slate-700/60 rounded-lg" />
+        <div className="h-9 w-32 bg-[var(--bg-elevated)] rounded-lg" />
       </div>
 
-      {/* Metric Cards Skeleton */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {[1, 2, 3, 4].map((i) => (
           <div
             key={i}
-            className="p-5 bg-white dark:bg-slate-800 rounded-xl border border-border/60 shadow-sm space-y-3"
+            className="p-5 bg-[var(--bg-card)] rounded-lg border border-[var(--color-border)] space-y-3"
           >
             <div className="flex items-center justify-between">
-              <div className="h-4 w-20 bg-slate-100 dark:bg-slate-700/50 rounded" />
-              <div className="w-8 h-8 rounded-lg bg-teal-50 dark:bg-teal-900/30" />
+              <div className="h-4 w-20 bg-[var(--bg-elevated)] rounded" />
+              <div className="w-8 h-8 rounded-lg bg-[#0F766E]/15" />
             </div>
-            <div className="h-8 w-16 bg-slate-200 dark:bg-slate-700/80 rounded" />
-            <div className="h-3 w-28 bg-slate-100 dark:bg-slate-700/40 rounded" />
+            <div className="h-8 w-16 bg-[var(--bg-elevated)] rounded" />
+            <div className="h-3 w-28 bg-[var(--bg-elevated)]/60 rounded" />
           </div>
         ))}
       </div>
 
-      {/* Main Content Area Skeleton */}
-      <div className="p-6 bg-white dark:bg-slate-800 rounded-xl border border-border/60 shadow-sm space-y-4">
-        <div className="flex items-center justify-between pb-3 border-b border-border/40">
-          <div className="h-5 w-36 bg-slate-200 dark:bg-slate-700/60 rounded" />
-          <div className="h-4 w-24 bg-slate-100 dark:bg-slate-700/40 rounded" />
+      <div className="p-6 bg-[var(--bg-card)] rounded-lg border border-[var(--color-border)] space-y-4">
+        <div className="flex items-center justify-between pb-3 border-b border-[var(--color-border)]">
+          <div className="h-5 w-36 bg-[var(--bg-elevated)] rounded" />
+          <div className="h-4 w-24 bg-[var(--bg-elevated)]/60 rounded" />
         </div>
         <div className="space-y-3 pt-2">
-          <div className="h-10 bg-slate-50 dark:bg-slate-700/30 rounded-lg" />
-          <div className="h-10 bg-slate-50 dark:bg-slate-700/30 rounded-lg" />
-          <div className="h-10 bg-slate-50 dark:bg-slate-700/30 rounded-lg" />
+          <div className="h-10 bg-[var(--bg-elevated)]/60 rounded-lg" />
+          <div className="h-10 bg-[var(--bg-elevated)]/60 rounded-lg" />
+          <div className="h-10 bg-[var(--bg-elevated)]/60 rounded-lg" />
         </div>
       </div>
     </div>

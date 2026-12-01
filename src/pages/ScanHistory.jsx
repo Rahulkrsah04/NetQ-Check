@@ -1,11 +1,11 @@
-// ============================================================
+﻿// ============================================================
 // NetQ Check — Inspection History Page
 // Real database query for scan history with multi-parameter search & filtering
 // ============================================================
 
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
-import { Search, Filter, Eye, Download, History, PlusCircle, ArrowUpDown, Calendar, UserCheck } from 'lucide-react';
+import { Search, Filter, Eye, Download, History, PlusCircle, ArrowUpDown, Calendar, UserCheck, AlertCircle, RefreshCw, Database } from 'lucide-react';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import Button from '../components/ui/Button';
 import { searchScans } from '../services/repositories/scanRepository';
@@ -14,6 +14,11 @@ import { getProductById } from '../services/repositories/productRepository';
 import { PRODUCT_CATEGORIES } from '../services/ruleEngine/productCategories';
 import { generatePDFReport } from '../services/reportService';
 import { saveReport } from '../services/repositories/reportRepository';
+import {
+  fetchInspectionsFromSQLite,
+  fetchInspectionDetailFromSQLite,
+  migrateLegacyScansToSQLite,
+} from '../services/compliance/pythonComplianceService';
 import { useAuth } from '../contexts/AuthContext';
 import { format } from 'date-fns';
 import toast from 'react-hot-toast';
@@ -24,16 +29,77 @@ export default function ScanHistory() {
   const [searchQuery, setSearchQuery] = useState('');
   const [sortOrder, setSortOrder] = useState('NEWEST'); // NEWEST | OLDEST
   const [downloadingId, setDownloadingId] = useState(null);
+  const [inspections, setInspections] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [backendError, setBackendError] = useState(null);
+  const [migrating, setMigrating] = useState(false);
 
   const { user } = useAuth();
 
-  const rawScans = searchScans({
-    search: searchQuery,
-    category: activeCategory,
-    status: activeStatus,
-  });
+  const loadInspections = useCallback(async () => {
+    setLoading(true);
+    setBackendError(null);
+    try {
+      const items = await fetchInspectionsFromSQLite({
+        search: searchQuery,
+        category: activeCategory,
+        status: activeStatus,
+      });
+      setInspections(items);
+    } catch (err) {
+      setBackendError(err?.message || 'Unable to load inspection history from SQLite backend.');
+    } finally {
+      setLoading(false);
+    }
+  }, [searchQuery, activeCategory, activeStatus]);
 
-  const sortedScans = [...rawScans].sort((a, b) => {
+  useEffect(() => {
+    loadInspections();
+  }, [loadInspections]);
+
+  const legacyScansCount = (() => {
+    try {
+      const raw = searchScans({});
+      return Array.isArray(raw) ? raw.length : 0;
+    } catch {
+      return 0;
+    }
+  })();
+
+  const handleMigrateLegacy = async () => {
+    setMigrating(true);
+    try {
+      const legacyScans = searchScans({});
+      const legacyProducts = [];
+      const legacyAssessments = [];
+      const seenProd = new Set();
+
+      legacyScans.forEach((s) => {
+        if (s.productId && !seenProd.has(s.productId)) {
+          seenProd.add(s.productId);
+          const p = getProductById(s.productId);
+          if (p) legacyProducts.push(p);
+        }
+        const a = getAssessmentByScanId(s.scanId) || getAssessmentById(s.assessmentId);
+        if (a) legacyAssessments.push(a);
+      });
+
+      const res = await migrateLegacyScansToSQLite({
+        products: legacyProducts,
+        scans: legacyScans,
+        assessments: legacyAssessments,
+        actor: { userName: user?.name || 'Inspector', userRole: user?.role || 'INSPECTOR' },
+      });
+      toast.success(`Migrated ${res.migratedScans} scan(s) to SQLite (${res.skippedScans} skipped).`);
+      await loadInspections();
+    } catch (err) {
+      toast.error(err?.message || 'Legacy migration failed.');
+    } finally {
+      setMigrating(false);
+    }
+  };
+
+  const sortedScans = [...inspections].sort((a, b) => {
     const timeA = new Date(a.createdAt).getTime();
     const timeB = new Date(b.createdAt).getTime();
     return sortOrder === 'NEWEST' ? timeB - timeA : timeA - timeB;
@@ -42,9 +108,10 @@ export default function ScanHistory() {
   const handleDownload = async (scan) => {
     setDownloadingId(scan.scanId);
     try {
-      const assessment = getAssessmentByScanId(scan.scanId) || getAssessmentById(scan.assessmentId);
-      const product = scan.productId ? getProductById(scan.productId) : null;
-      const extractedData = scan.normalizedData || {};
+      const detail = await fetchInspectionDetailFromSQLite(scan.assessmentId || scan.scanId);
+      const assessment = detail.assessment;
+      const product = detail.product;
+      const extractedData = detail.declarations || detail.scan?.normalizedData || {};
       const complianceResults = assessment?.checks || [];
       const summary = assessment?.summary || {
         total: complianceResults.length,
@@ -54,11 +121,11 @@ export default function ScanHistory() {
       };
 
       const filename = await generatePDFReport({
-        scan,
+        scan: detail.scan || scan,
         extractedData,
         complianceResults,
         summary,
-        overallStatus: assessment?.overallStatus || scan.status,
+        overallStatus: assessment?.overallStatus || scan.overallStatus,
         audit: assessment,
       });
 
@@ -72,7 +139,7 @@ export default function ScanHistory() {
       toast.success(`Report saved & downloaded: ${filename}`);
     } catch (err) {
       console.error(err);
-      toast.error('Failed to generate report');
+      toast.error(err?.message || 'Failed to generate report');
     } finally {
       setDownloadingId(null);
     }
@@ -86,10 +153,23 @@ export default function ScanHistory() {
           <h1 className="page-title">Inspection History</h1>
           <p className="page-desc">{sortedScans.length} total inspections recorded in platform</p>
         </div>
-        <Link to="/scan" className="btn btn-primary flex items-center gap-1.5 shadow-sm">
-          <PlusCircle className="w-4 h-4" />
-          New Inspection Scan
-        </Link>
+        <div className="flex items-center gap-2">
+          {legacyScansCount > 0 && (
+            <button
+              onClick={handleMigrateLegacy}
+              disabled={migrating}
+              className="btn btn-secondary flex items-center gap-1.5 text-xs"
+              id="migrate-legacy-btn"
+            >
+              <Database className="w-3.5 h-3.5 text-[#0F766E] dark:text-[#2DD4BF]" />
+              {migrating ? 'Migrating...' : `Migrate Legacy (${legacyScansCount})`}
+            </button>
+          )}
+          <Link to="/scan" className="btn btn-primary flex items-center gap-1.5 shadow-sm">
+            <PlusCircle className="w-4 h-4" />
+            New Inspection Scan
+          </Link>
+        </div>
       </div>
 
       {/* Filter and Search Bar */}
@@ -114,7 +194,7 @@ export default function ScanHistory() {
             <select
               value={activeCategory}
               onChange={e => setActiveCategory(e.target.value)}
-              className="form-input text-xs font-medium text-slate-700 py-1.5"
+              className="form-input text-xs font-medium text-[var(--text-primary)] py-1.5"
             >
               <option value="ALL">All Categories</option>
               {PRODUCT_CATEGORIES.map(c => (
@@ -126,7 +206,7 @@ export default function ScanHistory() {
             <select
               value={activeStatus}
               onChange={e => setActiveStatus(e.target.value)}
-              className="form-input text-xs font-medium text-slate-700 py-1.5"
+              className="form-input text-xs font-medium text-[var(--text-primary)] py-1.5"
             >
               <option value="ALL">All Statuses</option>
               <option value="COMPLIANT">Compliant</option>
@@ -148,11 +228,30 @@ export default function ScanHistory() {
 
       {/* History Table */}
       <div className="card">
-        {sortedScans.length === 0 ? (
+        {loading ? (
+          <div className="text-center py-12 space-y-2">
+            <div className="w-7 h-7 border-2 border-[#0F766E] border-t-transparent rounded-full animate-spin mx-auto" />
+            <p className="text-xs text-[var(--text-secondary)]">Loading SQLite inspection records...</p>
+          </div>
+        ) : backendError ? (
+          <div className="p-4 rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 flex items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 text-xs text-red-800 dark:text-red-200">
+              <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 flex-shrink-0 mt-0.5" />
+              <div>
+                <p className="font-semibold">SQLite Backend Unavailable</p>
+                <p className="mt-0.5">{backendError}</p>
+              </div>
+            </div>
+            <button onClick={loadInspections} className="btn btn-secondary btn-sm flex items-center gap-1 text-xs">
+              <RefreshCw className="w-3.5 h-3.5" />
+              Retry
+            </button>
+          </div>
+        ) : sortedScans.length === 0 ? (
           <div className="text-center py-12">
-            <History className="w-10 h-10 text-slate-300 mx-auto mb-3" />
-            <h3 className="font-semibold text-slate-800 text-base">No Inspection Records</h3>
-            <p className="text-slate-500 text-xs mt-1">No inspections matched your filter criteria or database is empty.</p>
+            <History className="w-10 h-10 text-[var(--text-secondary)]/50 mx-auto mb-3" />
+            <h3 className="font-semibold text-[var(--text-primary)] text-base">No Inspection Records</h3>
+            <p className="text-[var(--text-secondary)] text-xs mt-1">No inspections matched your filter criteria or SQLite database is empty.</p>
           </div>
         ) : (
           <div className="overflow-x-auto -mx-6 px-6">
@@ -171,62 +270,63 @@ export default function ScanHistory() {
               </thead>
               <tbody>
                 {sortedScans.map(scan => {
-                  const assessment = getAssessmentByScanId(scan.scanId) || getAssessmentById(scan.assessmentId);
-                  const prod = scan.productId ? getProductById(scan.productId) : null;
-                  const productName = prod?.productName || scan.normalizedData?.productName || scan.rawOCRData?.productName || 'Prepacked Commodity';
-                  const status = assessment?.overallStatus || scan.status;
+                  const productName = scan.productName || 'Prepacked Commodity';
+                  const status = scan.overallStatus || scan.scanStatus || 'NEEDS_REVIEW';
+                  const summary = scan.summary || {};
+                  const failedCount = summary.failedCount ?? summary.fail ?? 0;
+                  const reviewCount = summary.reviewCount ?? summary.review ?? 0;
 
                   return (
-                    <tr key={scan.scanId} className="hover:bg-slate-50/70">
-                      <td className="font-mono text-teal-800 font-bold">{scan.scanId}</td>
+                    <tr key={scan.scanId} className="hover:bg-[var(--bg-elevated)]/60">
+                      <td className="font-mono text-[var(--text-primary)] font-bold">{scan.scanId}</td>
                       <td>
-                        <div className="font-bold text-slate-900 line-clamp-1">{productName}</div>
-                        {prod && (
-                          <Link to={`/products/${prod.productId}`} className="text-[10px] text-teal-600 hover:underline">
+                        <div className="font-bold text-[var(--text-primary)] line-clamp-1">{productName}</div>
+                        {scan.productId && (
+                          <Link to={`/products/${scan.productId}`} className="text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline">
                             View Timeline
                           </Link>
                         )}
                       </td>
                       <td>
-                        <span className="text-[11px] font-semibold text-slate-700 bg-slate-100 px-2 py-0.5 rounded">
+                        <span className="text-[11px] font-semibold text-[var(--text-secondary)] bg-[var(--bg-elevated)] border border-[var(--color-border)] px-2 py-0.5 rounded">
                           {scan.category}
                         </span>
                       </td>
-                      <td className="text-slate-700 font-medium">
-                        {scan.userName || 'Raj Kumar'}
+                      <td className="text-[var(--text-primary)] font-medium">
+                        {scan.scannedBy || 'Inspector'}
                       </td>
-                      <td className="text-slate-600">
+                      <td className="text-[var(--text-secondary)]">
                         {format(new Date(scan.createdAt), 'dd MMM yyyy')}
-                        <div className="text-[10px] text-slate-400">{format(new Date(scan.createdAt), 'HH:mm')}</div>
+                        <div className="text-[10px] text-[var(--text-secondary)]/70">{format(new Date(scan.createdAt), 'HH:mm')}</div>
                       </td>
                       <td>
                         <StatusBadge status={status} size="sm" />
                       </td>
                       <td>
-                        {assessment?.summary ? (
+                        {scan.summary ? (
                           <div className="text-[11px] space-y-0.5">
-                            {assessment.summary.failedCount > 0 && (
-                              <div className="text-red-600 font-semibold">{assessment.summary.failedCount} Failed Check(s)</div>
+                            {failedCount > 0 && (
+                              <div className="text-red-700 dark:text-red-300 font-semibold">{failedCount} Failed Check(s)</div>
                             )}
-                            {assessment.summary.reviewCount > 0 && (
-                              <div className="text-amber-600 font-semibold">{assessment.summary.reviewCount} Need Review</div>
+                            {reviewCount > 0 && (
+                              <div className="text-amber-700 dark:text-amber-300 font-semibold">{reviewCount} Need Review</div>
                             )}
-                            {assessment.summary.failedCount === 0 && assessment.summary.reviewCount === 0 && (
-                              <div className="text-teal-700 font-semibold">100% Passed</div>
+                            {failedCount === 0 && reviewCount === 0 && (
+                              <div className="text-emerald-700 dark:text-emerald-300 font-semibold">100% Passed</div>
                             )}
                           </div>
                         ) : (
-                          <span className="text-slate-400">—</span>
+                          <span className="text-[var(--text-secondary)]">—</span>
                         )}
                       </td>
                       <td>
                         <div className="flex items-center gap-2">
                           <Link
-                            to={`/result/${assessment?.assessmentId || scan.scanId}`}
-                            className="btn btn-secondary btn-sm text-xs font-semibold text-teal-700 hover:bg-teal-50"
+                            to={`/result/${scan.assessmentId || scan.scanId}`}
+                            className="btn btn-secondary btn-sm text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]"
                             id={`view-${scan.scanId}`}
                           >
-                            <Eye className="w-3.5 h-3.5" />
+                            <Eye className="w-3.5 h-3.5 text-[#0F766E] dark:text-[#2DD4BF]" />
                             View
                           </Link>
                           <button

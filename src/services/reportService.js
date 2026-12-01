@@ -6,10 +6,41 @@
 import { getStatusConfig } from './complianceEngine.js';
 
 /**
- * Generate and download a PDF compliance screening report
- * @param {Object} reportData
+ * Formats a declaration field for the PDF Product Information section,
+ * explicitly distinguishing verified, unverified (manual review), rejected noise,
+ * and missing declarations.
+ * @param {Object|null|undefined} fieldObj
+ * @returns {string}
  */
-export async function generatePDFReport(reportData) {
+export function formatPdfDeclarationValue(fieldObj) {
+  if (!fieldObj || typeof fieldObj !== 'object') {
+    return 'Missing / Not Detected';
+  }
+  const hasVal = fieldObj.value !== null && fieldObj.value !== undefined && String(fieldObj.value).trim() !== '';
+  if (!hasVal) {
+    if (fieldObj.rejectedAsNoise) {
+      return 'Not Detected (Rejected OCR Noise)';
+    }
+    return 'Missing / Not Detected';
+  }
+  const conf = typeof fieldObj.confidence === 'number' ? fieldObj.confidence : null;
+  const needsReview =
+    Boolean(fieldObj.manualVerificationRequired) ||
+    fieldObj.status === 'NEEDS_REVIEW' ||
+    (conf !== null && conf > 0 && conf < 0.75);
+
+  if (needsReview) {
+    return `${fieldObj.value} [Needs Manual Review]`;
+  }
+  return `${fieldObj.value} [Verified]`;
+}
+
+/**
+ * Builds the jsPDF document for a compliance screening report without saving to disk.
+ * @param {Object} reportData
+ * @returns {Promise<{ pdf: Object, filename: string }>}
+ */
+export async function createPDFReportDocument(reportData) {
   const { scan, extractedData, complianceResults, summary, overallStatus, category, audit } = reportData;
 
   // Dynamically load jsPDF on-demand to avoid bundling ~391 KB into initial page load
@@ -108,14 +139,15 @@ export async function generatePDFReport(reportData) {
   y += 5;
 
   const infoRows = [
-    ['Product Name', extractedData?.productName?.value || '—'],
+    ['Product Name', formatPdfDeclarationValue(extractedData?.productName)],
+    ['Brand', formatPdfDeclarationValue(extractedData?.brand)],
     ['Commodity Category', category?.name || 'General Packaged Commodity'],
-    ['Net Quantity', extractedData?.netQuantity?.value || '—'],
-    ['MRP', extractedData?.mrp?.value || '—'],
-    ['Manufacturer / Importer', extractedData?.manufacturer?.value || '—'],
-    ['Manufacturing Date', extractedData?.manufactureDate?.value || '—'],
-    ['Consumer Care Helpline', extractedData?.consumerCare?.value || '—'],
-    ['Country of Origin', extractedData?.countryOfOrigin?.value || '—'],
+    ['Net Quantity', formatPdfDeclarationValue(extractedData?.netQuantity)],
+    ['MRP', formatPdfDeclarationValue(extractedData?.mrp)],
+    ['Manufacturer / Importer', formatPdfDeclarationValue(extractedData?.manufacturer)],
+    ['Manufacturing Date', formatPdfDeclarationValue(extractedData?.manufactureDate)],
+    ['Consumer Care Helpline', formatPdfDeclarationValue(extractedData?.consumerCare)],
+    ['Country of Origin', formatPdfDeclarationValue(extractedData?.countryOfOrigin)],
   ];
 
   infoRows.forEach(([label, val], i) => {
@@ -221,8 +253,16 @@ export async function generatePDFReport(reportData) {
   pdf.text('NetQ Check — Scan. Verify. Comply. (Engine v3.0.0)', margin, pageH - 6);
   pdf.text(`Page 1`, pageW - margin, pageH - 6, { align: 'right' });
 
-  // Save
   const filename = `NetQCheck_ScreeningReport_${scan?.id || Date.now()}.pdf`;
+  return { pdf, filename };
+}
+
+/**
+ * Generate and download a PDF compliance screening report
+ * @param {Object} reportData
+ */
+export async function generatePDFReport(reportData) {
+  const { pdf, filename } = await createPDFReportDocument(reportData);
   pdf.save(filename);
   return filename;
 }

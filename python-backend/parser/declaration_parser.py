@@ -1,0 +1,335 @@
+"""
+Top-level Python Declaration Parser & Manual Correction helper (Phase 10C).
+"""
+
+from __future__ import annotations
+
+import re
+from typing import Any, Dict, List, Optional
+
+from .evidence_mapper import build_declaration_record, resolve_field_bbox
+from .field_extractors import (
+    extract_consumer_care,
+    extract_country_of_origin,
+    extract_dates,
+    extract_manufacturer,
+    extract_mrp,
+    extract_net_quantity,
+    extract_product_name_and_brand,
+    extract_unit_sale_price,
+)
+from .noise_guard import assess_declaration_value_quality
+
+ALL_DECLARATION_FIELDS = (
+    "productName",
+    "brand",
+    "netQuantity",
+    "mrp",
+    "unitSalePrice",
+    "manufacturer",
+    "manufactureDate",
+    "expiryDate",
+    "consumerCare",
+    "countryOfOrigin",
+)
+
+
+def _finalize_standard_field(
+    *,
+    field_key: str,
+    extracted: Dict[str, Any],
+    lines: Optional[List[Dict[str, Any]]],
+    bbox_matcher: Any,
+    source_image_id: str,
+    source_image_type: str,
+    not_detected_remark: str,
+    multi_line_bbox: bool = False,
+    force_manual_review: bool = False,
+) -> Dict[str, Any]:
+    val = extracted.get("value")
+    orig = extracted.get("originalValue")
+    conf = float(extracted.get("confidence") or 0.0)
+
+    if extracted.get("rejectedAsNoise"):
+        return build_declaration_record(
+            value=None,
+            original_value=orig,
+            confidence=0.0,
+            source_image_id=source_image_id,
+            source_image_type=source_image_type,
+            bounding_box=None,
+            manual_verification_required=False,
+            rejected_as_noise=True,
+            rejection_reason=extracted.get("rejectionReason") or "rejected_as_noise",
+            remarks=f"Rejected noisy OCR fragment ({extracted.get('rejectionReason') or 'noise'})",
+        )
+
+    if not val:
+        return build_declaration_record(
+            value=None,
+            original_value=orig,
+            confidence=0.0,
+            source_image_id=source_image_id,
+            source_image_type=source_image_type,
+            bounding_box=None,
+            manual_verification_required=bool(force_manual_review or extracted.get("manualVerificationRequired")),
+            remarks=extracted.get("notDetectedReason") or not_detected_remark,
+        )
+
+    quality = assess_declaration_value_quality(field_key, val, conf)
+    if not quality["isValid"]:
+        return build_declaration_record(
+            value=None,
+            original_value=orig or val,
+            confidence=0.0,
+            source_image_id=source_image_id,
+            source_image_type=source_image_type,
+            bounding_box=None,
+            manual_verification_required=False,
+            rejected_as_noise=True,
+            rejection_reason=quality["reason"],
+            remarks=f"Rejected noisy OCR fragment ({quality['reason']})",
+        )
+
+    needs_review = bool(
+        force_manual_review
+        or extracted.get("manualVerificationRequired")
+        or extracted.get("uncertainCorrection")
+        or quality["needsReview"]
+    )
+    bbox = resolve_field_bbox(lines, bbox_matcher, multi_line=multi_line_bbox)
+    return build_declaration_record(
+        value=val,
+        original_value=orig or val,
+        confidence=conf,
+        source_image_id=source_image_id,
+        source_image_type=source_image_type,
+        bounding_box=bbox,
+        manual_verification_required=needs_review,
+        rejection_reason=quality.get("reason"),
+        remarks="Extracted from label — manual review recommended" if needs_review else "Extracted from label",
+    )
+
+
+def parse_ocr_declarations(
+    raw_text: str,
+    lines: Optional[List[Dict[str, Any]]] = None,
+    source_image_id: str = "IMG-01",
+    source_image_type: str = "Front Label",
+) -> Dict[str, Any]:
+    """
+    Parse all 10 Legal Metrology declarations from OCR raw_text + line bounding boxes.
+    Preserves original OCR values, coordinates, rejection reasons, and manual-review flags.
+    """
+    text = raw_text if isinstance(raw_text, str) else ""
+
+    name_res = extract_product_name_and_brand(text)
+    qty_res = extract_net_quantity(text)
+    mrp_res = extract_mrp(text)
+    mfg_res = extract_manufacturer(text)
+    dates_res = extract_dates(text)
+    care_res = extract_consumer_care(text)
+    country_res = extract_country_of_origin(text)
+    usp_res = extract_unit_sale_price(text)
+
+    # Product Name & Brand
+    prod_val = name_res["productName"].get("value")
+    prod_field = _finalize_standard_field(
+        field_key="productName",
+        extracted=name_res["productName"],
+        lines=lines,
+        bbox_matcher=prod_val or "",
+        source_image_id=source_image_id,
+        source_image_type=source_image_type,
+        not_detected_remark="Product name not detected clearly",
+    )
+    brand_val = name_res["brand"].get("value")
+    brand_field = _finalize_standard_field(
+        field_key="brand",
+        extracted=name_res["brand"],
+        lines=lines,
+        bbox_matcher=brand_val or prod_val or "",
+        source_image_id=source_image_id,
+        source_image_type=source_image_type,
+        not_detected_remark="Brand not detected clearly",
+    )
+
+    # Net Quantity
+    qty_matcher = (
+        re.compile(re.escape(qty_res["originalValue"]), re.IGNORECASE)
+        if qty_res.get("originalValue")
+        else re.compile(r"net\s*(?:qty|quantity|wt|weight|vol|volume)", re.IGNORECASE)
+    )
+    qty_field = _finalize_standard_field(
+        field_key="netQuantity",
+        extracted=qty_res,
+        lines=lines,
+        bbox_matcher=qty_matcher,
+        source_image_id=source_image_id,
+        source_image_type=source_image_type,
+        not_detected_remark="Net Quantity not detected in provided image",
+    )
+
+    # MRP
+    mrp_matcher = re.compile(r"m\.?\s*r\.?\s*p\.?|maximum\s*retail\s*price|₹|rs\.?", re.IGNORECASE)
+    mrp_bbox = resolve_field_bbox(lines, mrp_matcher) if (mrp_res["packageMRP"] or mrp_res["isAmbiguous"]) else None
+    if mrp_res["packageMRP"]:
+        mrp_quality = assess_declaration_value_quality("mrp", mrp_res["packageMRP"], mrp_res["confidence"])
+        if not mrp_quality["isValid"]:
+            mrp_field = build_declaration_record(
+                value=None,
+                original_value=mrp_res["originalValue"] or mrp_res["packageMRP"],
+                confidence=0.0,
+                source_image_id=source_image_id,
+                source_image_type=source_image_type,
+                bounding_box=None,
+                rejected_as_noise=True,
+                rejection_reason=mrp_quality["reason"],
+                remarks=f"Rejected malformed MRP ({mrp_quality['reason']})",
+            )
+        else:
+            needs_mrp_review = bool(
+                mrp_res["isAmbiguous"] or mrp_res["uncertainCorrection"] or mrp_quality["needsReview"]
+            )
+            mrp_field = build_declaration_record(
+                value=mrp_res["packageMRP"],
+                original_value=mrp_res["originalValue"] or mrp_res["packageMRP"],
+                confidence=mrp_res["confidence"],
+                source_image_id=source_image_id,
+                source_image_type=source_image_type,
+                bounding_box=mrp_bbox,
+                manual_verification_required=needs_mrp_review,
+                rejection_reason=mrp_quality.get("reason"),
+                remarks=mrp_res["remarks"],
+                extra={
+                    "onlineSellingPrice": mrp_res["onlineSellingPrice"],
+                    "isAmbiguous": mrp_res["isAmbiguous"],
+                },
+            )
+    else:
+        mrp_field = build_declaration_record(
+            value=None,
+            original_value=mrp_res["originalValue"],
+            confidence=mrp_res["confidence"] if mrp_res["isAmbiguous"] else 0.0,
+            source_image_id=source_image_id,
+            source_image_type=source_image_type,
+            bounding_box=mrp_bbox,
+            manual_verification_required=bool(mrp_res["isAmbiguous"]),
+            remarks=mrp_res["remarks"],
+            extra={
+                "onlineSellingPrice": mrp_res["onlineSellingPrice"],
+                "isAmbiguous": mrp_res["isAmbiguous"],
+            },
+        )
+
+    # Remaining fields
+    usp_field = _finalize_standard_field(
+        field_key="unitSalePrice",
+        extracted=usp_res,
+        lines=lines,
+        bbox_matcher=re.compile(r"unit\s*sale\s*price|u\.?s\.?p\.?|per\s*100|\/\s*(?:kg|g|ml|l)", re.IGNORECASE),
+        source_image_id=source_image_id,
+        source_image_type=source_image_type,
+        not_detected_remark="Unit Sale Price not detected",
+    )
+
+    mfg_first = (mfg_res.get("value") or "").split(",")[0].strip()
+    mfg_matcher = (
+        re.compile(re.escape(mfg_first[:24]), re.IGNORECASE)
+        if mfg_first
+        else re.compile(r"mfd|mfg|manufactured|packed|pvt|ltd", re.IGNORECASE)
+    )
+    mfg_field = _finalize_standard_field(
+        field_key="manufacturer",
+        extracted=mfg_res,
+        lines=lines,
+        bbox_matcher=mfg_matcher,
+        source_image_id=source_image_id,
+        source_image_type=source_image_type,
+        not_detected_remark="Manufacturer not detected in provided image",
+        multi_line_bbox=True,
+    )
+
+    mfg_date_res = dates_res["manufactureDate"]
+    mfg_date_field = _finalize_standard_field(
+        field_key="manufactureDate",
+        extracted=mfg_date_res,
+        lines=lines,
+        bbox_matcher=mfg_date_res.get("value") or re.compile(r"mfg|mfd|packed|pkd|date\s*of", re.IGNORECASE),
+        source_image_id=source_image_id,
+        source_image_type=source_image_type,
+        not_detected_remark="Manufacturing date not detected",
+    )
+
+    exp_date_res = dates_res["expiryDate"]
+    exp_date_field = _finalize_standard_field(
+        field_key="expiryDate",
+        extracted=exp_date_res,
+        lines=lines,
+        bbox_matcher=exp_date_res.get("value") or re.compile(r"best\s*before|use\s*by|exp|expiry", re.IGNORECASE),
+        source_image_id=source_image_id,
+        source_image_type=source_image_type,
+        not_detected_remark="Expiry date not detected",
+    )
+
+    care_field = _finalize_standard_field(
+        field_key="consumerCare",
+        extracted=care_res,
+        lines=lines,
+        bbox_matcher=re.compile(r"consumer|customer|helpline|toll\s*free|care|@|1800", re.IGNORECASE),
+        source_image_id=source_image_id,
+        source_image_type=source_image_type,
+        not_detected_remark="Consumer care not detected",
+        multi_line_bbox=True,
+    )
+
+    country_field = _finalize_standard_field(
+        field_key="countryOfOrigin",
+        extracted=country_res,
+        lines=lines,
+        bbox_matcher=re.compile(r"country\s*of\s*origin|made\s*in|product\s*of", re.IGNORECASE),
+        source_image_id=source_image_id,
+        source_image_type=source_image_type,
+        not_detected_remark="Country of origin not detected",
+    )
+
+    return {
+        "rawOCRText": text,
+        "productName": prod_field,
+        "brand": brand_field,
+        "netQuantity": qty_field,
+        "mrp": mrp_field,
+        "unitSalePrice": usp_field,
+        "manufacturer": mfg_field,
+        "manufactureDate": mfg_date_field,
+        "expiryDate": exp_date_field,
+        "consumerCare": care_field,
+        "countryOfOrigin": country_field,
+    }
+
+
+def apply_manual_correction(
+    field_record: Dict[str, Any],
+    corrected_value: str,
+    inspector_note: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Apply an inspector's manual correction while preserving originalValue (original OCR text)
+    and clearing manualVerificationRequired only when a non-empty value is supplied.
+    """
+    updated = dict(field_record or {})
+    cleaned = str(corrected_value or "").strip()
+    if not cleaned:
+        raise ValueError("Corrected declaration value cannot be empty.")
+
+    if "originalValue" not in updated or updated["originalValue"] is None:
+        updated["originalValue"] = updated.get("value")
+
+    updated["value"] = cleaned
+    updated["status"] = "DETECTED"
+    updated["manualOverride"] = True
+    updated["manualVerificationRequired"] = False
+    updated["rejectedAsNoise"] = False
+    updated["rejectionReason"] = None
+    updated["remarks"] = inspector_note or "Manually verified / corrected by inspector"
+    return updated

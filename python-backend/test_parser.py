@@ -1,0 +1,162 @@
+"""
+Unit & API tests for NetQ Check Phase 10C Python Declaration Parser.
+"""
+
+from __future__ import annotations
+
+import unittest
+
+from app import app
+from auth_service import DEMO_PERSONAS, issue_session_token
+from parser import (
+    apply_manual_correction,
+    fuse_multi_image_declarations,
+    parse_ocr_declarations,
+)
+
+
+class TestPythonDeclarationParser(unittest.TestCase):
+    def setUp(self):
+        self.client = app.test_client()
+        token = issue_session_token(
+            {
+                "uid": DEMO_PERSONAS["INSPECTOR"]["uid"],
+                "email": DEMO_PERSONAS["INSPECTOR"]["email"],
+                "displayName": DEMO_PERSONAS["INSPECTOR"]["displayName"],
+                "role": "INSPECTOR",
+            }
+        )
+        self.auth_headers = {"Authorization": f"Bearer {token}"}
+
+    def test_extracts_all_10_fields_with_bbox_and_evidence(self):
+        raw_text = (
+            "Tata Iodised Salt\n"
+            "Net Qty: 1 kg\n"
+            "M.R.P.: Rs. 28.00 (Incl. of all taxes)\n"
+            "Unit Sale Price: Rs. 28.00 / kg\n"
+            "Manufactured by: Tata Consumer Products Ltd., Mumbai 400001\n"
+            "Mfg Date: 08/2026\n"
+            "Best Before: 07/2028\n"
+            "Consumer Care: 1800-108-4488 | care@tataconsumer.com\n"
+            "Country of Origin: India\n"
+        )
+        lines = [
+            {"text": "Tata Iodised Salt", "bbox": {"x": 10.0, "y": 5.0, "width": 50.0, "height": 8.0}},
+            {"text": "Net Qty: 1 kg", "bbox": {"x": 10.0, "y": 20.0, "width": 30.0, "height": 5.0}},
+            {"text": "M.R.P.: Rs. 28.00 (Incl. of all taxes)", "bbox": {"x": 10.0, "y": 30.0, "width": 60.0, "height": 5.0}},
+            {"text": "Unit Sale Price: Rs. 28.00 / kg", "bbox": {"x": 10.0, "y": 38.0, "width": 55.0, "height": 5.0}},
+            {"text": "Manufactured by: Tata Consumer Products Ltd., Mumbai 400001", "bbox": {"x": 10.0, "y": 46.0, "width": 80.0, "height": 6.0}},
+            {"text": "Mfg Date: 08/2026", "bbox": {"x": 10.0, "y": 55.0, "width": 35.0, "height": 5.0}},
+            {"text": "Best Before: 07/2028", "bbox": {"x": 10.0, "y": 62.0, "width": 38.0, "height": 5.0}},
+            {"text": "Consumer Care: 1800-108-4488 | care@tataconsumer.com", "bbox": {"x": 10.0, "y": 70.0, "width": 75.0, "height": 5.0}},
+            {"text": "Country of Origin: India", "bbox": {"x": 10.0, "y": 80.0, "width": 45.0, "height": 5.0}},
+        ]
+        res = parse_ocr_declarations(raw_text, lines=lines, source_image_id="IMG-10", source_image_type="Back Label")
+
+        self.assertEqual(res["productName"]["value"], "Tata Iodised Salt")
+        self.assertEqual(res["brand"]["value"], "Tata")
+        self.assertEqual(res["netQuantity"]["value"], "1 kg")
+        self.assertEqual(res["mrp"]["value"], "₹28.00")
+        self.assertEqual(res["unitSalePrice"]["value"], "Rs. 28.00 / kg")
+        self.assertIn("Tata Consumer Products", res["manufacturer"]["value"])
+        self.assertEqual(res["manufactureDate"]["value"], "08/2026")
+        self.assertEqual(res["expiryDate"]["value"], "07/2028")
+        self.assertIn("1800-108-4488", res["consumerCare"]["value"])
+        self.assertEqual(res["countryOfOrigin"]["value"], "India")
+
+        self.assertEqual(res["mrp"]["sourceImageId"], "IMG-10")
+        self.assertEqual(res["mrp"]["sourceImageType"], "Back Label")
+        self.assertIsNotNone(res["mrp"]["boundingBox"])
+        self.assertTrue(res["mrp"]["boundingBox"]["isRealCoordinate"])
+
+    def test_ocr_spelling_repairs_and_missing_quantity_not_invented(self):
+        raw_text = (
+            "Tata lodised Salt\n"
+            "M.R.P.: Rs. l20,00\n"
+            "Protein 0 g Sodium 38000 mg\n"
+            "Sa A2 06:18 L-533\n"
+        )
+        res = parse_ocr_declarations(raw_text)
+        self.assertEqual(res["productName"]["value"], "Tata Iodised Salt")
+        self.assertEqual(res["mrp"]["value"], "₹120.00")
+        self.assertTrue(res["mrp"]["manualVerificationRequired"])
+        self.assertIsNone(res["netQuantity"]["value"])
+        self.assertEqual(res["netQuantity"]["status"], "NOT_DETECTED")
+
+    def test_multiple_mrp_values_and_single_digit_flag_manual_review(self):
+        multi_mrp = "M.R.P. Rs. 120.00\nMRP Rs. 125.00"
+        res_multi = parse_ocr_declarations(multi_mrp)
+        self.assertTrue(res_multi["mrp"]["manualVerificationRequired"])
+        self.assertEqual(res_multi["mrp"]["status"], "NEEDS_REVIEW")
+
+        single_digit = "M.R.P. ₹4"
+        res_single = parse_ocr_declarations(single_digit)
+        self.assertEqual(res_single["mrp"]["value"], "₹4")
+        self.assertTrue(res_single["mrp"]["manualVerificationRequired"])
+
+    def test_manual_correction_preserves_original_ocr_value(self):
+        res = parse_ocr_declarations("M.R.P. ₹4")
+        corrected = apply_manual_correction(res["mrp"], "₹45.00", "Verified printed MRP")
+        self.assertEqual(corrected["value"], "₹45.00")
+        self.assertEqual(corrected["originalValue"], "M.R.P. ₹4")
+        self.assertTrue(corrected["manualOverride"])
+        self.assertFalse(corrected["manualVerificationRequired"])
+
+    def test_front_back_fusion_equivalence_and_conflict_detection(self):
+        front = parse_ocr_declarations(
+            "Everest Turmeric Powder\nNet Wt: 1 kg\nMRP: Rs. 120.00",
+            source_image_id="IMG-F",
+            source_image_type="Front Label",
+        )
+        back_same = parse_ocr_declarations(
+            "Net Qty: 1000 g\nM.R.P.: ₹120\nPacked by: Everest Food Products Pvt. Ltd.",
+            source_image_id="IMG-B",
+            source_image_type="Back Label",
+        )
+        fused_ok = fuse_multi_image_declarations(
+            [
+                {"sourceImageId": "IMG-F", "sourceImageType": "Front Label", "extractedData": front},
+                {"sourceImageId": "IMG-B", "sourceImageType": "Back Label", "extractedData": back_same},
+            ]
+        )
+        self.assertFalse(fused_ok["hasConflicts"])
+        self.assertIn(fused_ok["unifiedData"]["netQuantity"]["value"], ("1 kg", "1000 g"))
+        self.assertIn("Everest", fused_ok["unifiedData"]["manufacturer"]["value"])
+
+        back_conflict = parse_ocr_declarations(
+            "M.R.P.: ₹135.00",
+            source_image_id="IMG-B2",
+            source_image_type="Back Label",
+        )
+        fused_conflict = fuse_multi_image_declarations(
+            [
+                {"sourceImageId": "IMG-F", "sourceImageType": "Front Label", "extractedData": front},
+                {"sourceImageId": "IMG-B2", "sourceImageType": "Back Label", "extractedData": back_conflict},
+            ]
+        )
+        self.assertTrue(fused_conflict["hasConflicts"])
+        self.assertEqual(fused_conflict["conflicts"][0]["field"], "mrp")
+        self.assertTrue(fused_conflict["unifiedData"]["mrp"]["manualVerificationRequired"])
+
+    def test_flask_ocr_parse_endpoint(self):
+        resp = self.client.post(
+            "/ocr/parse",
+            json={
+                "raw_text": "Net Qty: 200 g\nM.R.P.: Rs. 95.00",
+                "source_image_id": "IMG-API",
+                "source_image_type": "Back Label",
+            },
+            headers=self.auth_headers,
+        )
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data["success"])
+        self.assertEqual(data["declarations"]["netQuantity"]["value"], "200 g")
+        self.assertEqual(data["declarations"]["mrp"]["value"], "₹95.00")
+
+        bad = self.client.post("/ocr/parse", json={}, headers=self.auth_headers)
+        self.assertEqual(bad.status_code, 400)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

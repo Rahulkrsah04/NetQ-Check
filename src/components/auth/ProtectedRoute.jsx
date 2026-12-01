@@ -14,10 +14,10 @@ export default function ProtectedRoute({ children, allowedRoles }) {
 
   if (loading) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-900">
+      <div className="min-h-screen flex items-center justify-center bg-[var(--bg-main)]">
         <div className="text-center p-8">
-          <div className="w-12 h-12 border-4 border-teal-600 border-t-transparent rounded-full animate-spin mx-auto mb-4"></div>
-          <p className="text-slate-600 dark:text-slate-300 font-medium">Verifying Inspection Platform Session...</p>
+          <div className="w-12 h-12 border-4 border-[#0F766E] border-t-transparent rounded-full animate-spin mx-auto mb-4"></div>
+          <p className="text-[var(--text-secondary)] font-medium">Verifying Inspection Platform Session...</p>
         </div>
       </div>
     );
@@ -29,18 +29,18 @@ export default function ProtectedRoute({ children, allowedRoles }) {
 
   if (allowedRoles && allowedRoles.length > 0 && !checkRole(allowedRoles)) {
     return (
-      <div className="p-8 max-w-3xl mx-auto my-12 bg-white dark:bg-slate-800 rounded-xl shadow-lg border border-red-200 dark:border-red-900/50 text-center">
-        <div className="inline-flex p-4 bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400 rounded-full mb-4">
+      <div className="p-8 max-w-3xl mx-auto my-12 bg-[var(--bg-card)] rounded-lg shadow-card border border-[var(--color-border)] text-center">
+        <div className="inline-flex p-4 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/60 text-red-700 dark:text-red-300 rounded-full mb-4">
           <ShieldAlert className="w-12 h-12" />
         </div>
-        <h2 className="text-2xl font-bold text-slate-900 dark:text-white mb-2">Access Restricted</h2>
-        <p className="text-slate-600 dark:text-slate-300 mb-6">
-          Your role (<span className="font-semibold text-teal-600 dark:text-teal-400">{user.role}</span>) does not have authorization to view this page or execute this administrative action.
+        <h2 className="text-2xl font-bold text-[var(--text-primary)] mb-2">Access Restricted</h2>
+        <p className="text-[var(--text-secondary)] mb-6">
+          Your role (<span className="font-semibold text-[var(--text-primary)]">{user.role}</span>) does not have authorization to view this page or execute this administrative action.
         </p>
         <div className="flex justify-center gap-4">
           <a
             href="#/dashboard"
-            className="px-5 py-2.5 bg-teal-600 text-white rounded-lg font-medium hover:bg-teal-700 transition"
+            className="btn btn-primary"
           >
             Return to Dashboard
           </a>

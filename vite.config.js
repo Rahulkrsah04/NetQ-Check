@@ -1,6 +1,14 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
+const BACKEND_PROXY = {
+  '/health': { target: 'http://127.0.0.1:5001', changeOrigin: true },
+  '/preprocess': { target: 'http://127.0.0.1:5001', changeOrigin: true },
+  '/ocr': { target: 'http://127.0.0.1:5001', changeOrigin: true },
+  '/compliance': { target: 'http://127.0.0.1:5001', changeOrigin: true },
+  '/api': { target: 'http://127.0.0.1:5001', changeOrigin: true },
+}
+
 export default defineConfig({
   plugins: [react()],
   base: './',
@@ -52,5 +60,10 @@ export default defineConfig({
   server: {
     port: 5173,
     open: false,
+    proxy: BACKEND_PROXY,
+  },
+  preview: {
+    port: 5173,
+    proxy: BACKEND_PROXY,
   },
 })

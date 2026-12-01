@@ -52,13 +52,13 @@ export default function Logo({
             width="34"
             height="27"
             rx="6"
-            fill={light ? '#0F766E' : '#0F766E'}
+            fill="#0F766E"
           />
           {/* Geometric Top Box Fold Accent */}
           <path
             d="M3 14H37"
-            stroke="white"
-            strokeOpacity="0.2"
+            stroke="#FFFFFF"
+            strokeOpacity="0.25"
             strokeWidth="1.5"
           />
           {/* Subtle "Q" Search/Verification Loop Accent */}
@@ -66,14 +66,15 @@ export default function Logo({
             cx="20"
             cy="20.5"
             r="8.5"
-            stroke="#2563EB"
-            strokeWidth="2.5"
+            stroke="#5EEAD4"
+            strokeOpacity="0.65"
+            strokeWidth="2.2"
             fill="none"
           />
           {/* Central Verification Checkmark */}
           <path
             d="M14.5 20.5L18.5 24.5L25.5 16.5"
-            stroke="white"
+            stroke="#FFFFFF"
             strokeWidth="3"
             strokeLinecap="round"
             strokeLinejoin="round"
@@ -84,11 +85,11 @@ export default function Logo({
       {/* Wordmark & Tagline */}
       {showWordmark && (
         <div className="leading-none flex flex-col justify-center">
-          <div className={`font-bold tracking-tight ${textSizes[size]} ${light ? 'text-white' : 'text-navy'}`}>
-            Net<span className="text-primary font-extrabold">Q</span> Check
+          <div className={`font-bold tracking-tight whitespace-nowrap ${textSizes[size]} ${light ? 'text-white' : 'text-[#142B3B] dark:text-[#F1F5F9]'}`}>
+            Net<span className="text-[#0F766E] dark:text-[#2DD4BF] font-extrabold">Q</span> Check
           </div>
           {showTagline && (
-            <span className={`text-[10px] font-medium tracking-wide mt-0.5 ${light ? 'text-white/60' : 'text-gray-500'}`}>
+            <span className={`text-[10px] font-medium tracking-wide mt-0.5 ${light ? 'text-slate-300' : 'text-[#526477] dark:text-[#A8B6C8]'}`}>
               Scan. Verify. Comply.
             </span>
           )}

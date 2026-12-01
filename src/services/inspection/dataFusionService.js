@@ -5,6 +5,7 @@
 // ============================================================
 
 import { attachVisualEvidence } from '../evidence/evidenceMapperService.js';
+import { assessDeclarationValueQuality } from '../ocr/realOcrParser.js';
 
 /**
  * Standardizes values for equivalence comparison across multiple images
@@ -91,6 +92,7 @@ export function fuseMultiImageScan(labelScanResults = []) {
   const conflicts = [];
   const fieldSources = {};
   const notDetectedMetadata = {};
+  const rejectedCandidates = [];
 
   // Collate all values per field across images
   labelScanResults.forEach((scan) => {
@@ -123,6 +125,32 @@ export function fuseMultiImageScan(labelScanResults = []) {
         return; // Do not treat missing/not-detected fields as conflicts
       }
 
+      const qualityCheck = assessDeclarationValueQuality(key, valText, fieldVal?.confidence ?? 0.90);
+      if (!qualityCheck.isValid) {
+        rejectedCandidates.push({
+          field: key,
+          imageId,
+          imageLabel,
+          rejectedValue: valText,
+          confidence: fieldVal?.confidence ?? 0,
+          reason: qualityCheck.reason,
+        });
+        if (!notDetectedMetadata[key]) {
+          notDetectedMetadata[key] = {
+            value: null,
+            originalValue: valText,
+            confidence: 0,
+            status: 'NOT_DETECTED',
+            rejectedAsNoise: true,
+            manualVerificationRequired: true,
+            remarks: `Rejected noisy OCR candidate (${qualityCheck.reason}) — manual verification required.`,
+            sourceImageId: imageId,
+            sourceImageType: imageLabel,
+          };
+        }
+        return;
+      }
+
       if (!fieldSources[key]) {
         fieldSources[key] = [];
       }
@@ -133,7 +161,9 @@ export function fuseMultiImageScan(labelScanResults = []) {
         value: valText,
         confidence: fieldVal?.confidence || 0.90,
         originalValue: fieldVal?.originalValue || valText,
-        rawField: fieldVal,
+        rawField: qualityCheck.needsReview && typeof fieldVal === 'object'
+          ? { ...fieldVal, manualVerificationRequired: true }
+          : fieldVal,
       });
     });
   });
@@ -234,5 +264,62 @@ export function fuseMultiImageScan(labelScanResults = []) {
     unifiedData,
     conflicts,
     hasConflicts: conflicts.length > 0,
+    rejectedCandidates,
+  };
+}
+
+/**
+ * Resolves UI display state for a declaration field, giving precedence to the
+ * latest user edit while preserving review status if the edit remains uncertain
+ * or still requires manual verification.
+ * @param {Object|null|undefined} fieldVal
+ * @param {Object|null|undefined} editedVal
+ * @returns {{ displayVal: string, conf: number, isConflict: boolean, manualVerificationRequired: boolean, needsManualReview: boolean, remarks: string }}
+ */
+export function resolveDeclarationDisplayState(fieldVal, editedVal) {
+  const displayVal = editedVal?.value ?? fieldVal?.value ?? '';
+  const conf = editedVal?.confidence ?? fieldVal?.confidence ?? 0;
+  const isConflict = Boolean(fieldVal?.conflictDetected);
+  const rejectedAsNoise = Boolean(!editedVal && fieldVal?.rejectedAsNoise);
+  const manualVerificationRequired =
+    editedVal?.manualVerificationRequired ?? fieldVal?.manualVerificationRequired ?? false;
+  const needsManualReview =
+    !isConflict && conf > 0 && (conf < 0.75 || Boolean(manualVerificationRequired));
+  const manualOverride = Boolean(
+    editedVal?.manualOverride ||
+    (editedVal && !needsManualReview && displayVal) ||
+    (fieldVal?.manualOverride && !editedVal)
+  );
+
+  let verificationStatus = 'NOT_DETECTED';
+  if (isConflict) {
+    verificationStatus = 'NEEDS_REVIEW';
+  } else if (rejectedAsNoise) {
+    verificationStatus = 'REJECTED_NOISE';
+  } else if (!displayVal || conf === 0) {
+    verificationStatus = 'NOT_DETECTED';
+  } else if (manualOverride && !manualVerificationRequired) {
+    verificationStatus = 'MANUALLY_VERIFIED';
+  } else if (needsManualReview) {
+    verificationStatus = 'NEEDS_REVIEW';
+  } else {
+    verificationStatus = 'DETECTED';
+  }
+
+  const remarks =
+    verificationStatus === 'MANUALLY_VERIFIED'
+      ? 'Manually verified'
+      : (fieldVal?.remarks || (displayVal ? 'Extracted from label' : 'Not detected in uploaded image'));
+
+  return {
+    displayVal,
+    conf,
+    isConflict,
+    manualOverride,
+    rejectedAsNoise,
+    verificationStatus,
+    manualVerificationRequired,
+    needsManualReview,
+    remarks,
   };
 }

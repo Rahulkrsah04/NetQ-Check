@@ -1,0 +1,218 @@
+{
+  "datasetVersion": "1.0.0",
+  "products": [
+    {
+      "productGroupId": "PRD-BENCH-001",
+      "categoryId": "FOOD_GROCERY",
+      "productGroundTruth": {
+        "productName": "JEERA - 200 g",
+        "brand": "D Mart Premia",
+        "netQuantity": "200 g",
+        "mrp": "₹ 95.00",
+        "manufacturer": null,
+        "manufactureDate": "23/08/26",
+        "expiryDate": "21/12/26",
+        "consumerCare": "For Feedback/Suggestions, Please Contact Consumer Care Executive At 'Marketed By' Address Email: suggestion@dmartindia.com Phone No.: 022-71230555",
+        "countryOfOrigin": null,
+        "unitSalePrice": "₹ 0.48 Per g"
+      },
+      "expectedConflicts": [],
+      "images": [
+        {
+          "imageId": "IMG-BENCH-001-F",
+          "file": "multi-image/PRD-BENCH-001/1000346904.webp",
+          "labelSide": "Front Label",
+          "qualityCategory": "clear",
+          "hasSmallPrint": false,
+          "expectedRotation": 0,
+          "sha256": "ced6514308316bee58cbb095c6ba9fd0568cffb06747896ce54ba70b86e837a7",
+          "verification": {
+            "verifiedBy": "pending-human-review",
+            "verifiedAt": "2026-11-29",
+            "doubleChecked": false
+          },
+          "visibleDeclarations": {
+            "productName": "JEERA - 200 g",
+            "brand": "D Mart Premia",
+            "netQuantity": "200 g",
+            "mrp": null,
+            "manufacturer": null,
+            "manufactureDate": null,
+            "expiryDate": null,
+            "consumerCare": null,
+            "countryOfOrigin": null,
+            "unitSalePrice": null
+          }
+        },
+        {
+          "imageId": "IMG-BENCH-001-B_90",
+          "file": "multi-image/PRD-BENCH-001/1000346905.webp",
+          "labelSide": "Back Label",
+          "qualityCategory": "rotated",
+          "hasSmallPrint": true,
+          "expectedRotation": 90,
+          "sha256": "ecc9340690743ad9bd3dcdb31e66e830ba42e73ca7de7e6414ce730c5567bf74",
+          "verification": {
+            "verifiedBy": "pending-human-review",
+            "verifiedAt": "2026-11-29",
+            "doubleChecked": false
+          },
+          "visibleDeclarations": {
+            "productName": null,
+            "brand": "D Mart Premia",
+            "netQuantity": "200 g",
+            "mrp": "₹ 95.00",
+            "manufacturer": null,
+            "manufactureDate": "23/08/26",
+            "expiryDate": "21/12/26",
+            "consumerCare": "For Feedback/Suggestions, Please Contact Consumer Care Executive At 'Marketed By' Address Email: suggestion@dmartindia.com Phone No.: 022-71230555",
+            "countryOfOrigin": null,
+            "unitSalePrice": "₹ 0.48 Per g"
+          }
+        }
+      ]
+    },
+    {
+      "productGroupId": "PRD-BENCH-002",
+      "categoryId": "FOOD_GROCERY",
+      "productGroundTruth": {
+        "productName": "EVEREST Turmeric Farm Fresh, Golden Yellow Turmeric Powder",
+        "brand": "Everest",
+        "netQuantity": "200g",
+        "mrp": "₹ 100.00",
+        "manufacturer": null,
+        "manufactureDate": "SEP26",
+        "expiryDate": "NOV27",
+        "consumerCare": null,
+        "countryOfOrigin": null,
+        "unitSalePrice": "₹ 0.50/g"
+      },
+      "expectedConflicts": [],
+      "images": [
+        {
+          "imageId": "IMG-BENCH-002-F_90",
+          "file": "multi-image/PRD-BENCH-002/1000346906.webp",
+          "labelSide": "Front Label",
+          "qualityCategory": "rotated",
+          "hasSmallPrint": false,
+          "expectedRotation": 90,
+          "sha256": "8447ee5fec23d51d3b2dd93c7467bf0620ee77a7436235461eec4d9187d02ece",
+          "verification": {
+            "verifiedBy": "pending-human-review",
+            "verifiedAt": "2026-11-29",
+            "doubleChecked": false
+          },
+          "visibleDeclarations": {
+            "productName": "EVEREST Turmeric Farm Fresh, Golden Yellow Turmeric Powder",
+            "brand": "EVEREST",
+            "netQuantity": null,
+            "mrp": null,
+            "manufacturer": null,
+            "manufactureDate": null,
+            "expiryDate": null,
+            "consumerCare": null,
+            "countryOfOrigin": null,
+            "unitSalePrice": null
+          }
+        },
+        {
+          "imageId": "IMG-BENCH-002-B",
+          "file": "multi-image/PRD-BENCH-002/1000346907.webp",
+          "labelSide": "Back Label",
+          "qualityCategory": "clear",
+          "hasSmallPrint": true,
+          "expectedRotation": 0,
+          "sha256": "199eba62ab16f3ead5db470be1948762d3882b416408761b433127245f01b124",
+          "verification": {
+            "verifiedBy": "pending-human-review",
+            "verifiedAt": "2026-11-29",
+            "doubleChecked": false
+          },
+          "visibleDeclarations": {
+            "productName": "हल्दी सुनहरी पीली हल्दी पाउडर",
+            "brand": "Everest",
+            "netQuantity": "200g",
+            "mrp": "₹ 100.00",
+            "manufacturer": null,
+            "manufactureDate": "SEP26",
+            "expiryDate": "NOV27",
+            "consumerCare": null,
+            "countryOfOrigin": null,
+            "unitSalePrice": "₹ 0.50/g"
+          }
+        }
+      ]
+    },
+    {
+      "productGroupId": "PRD-BENCH-003",
+      "categoryId": "FOOD_GROCERY",
+      "productGroundTruth": {
+        "productName": "Nutrela SOYA CHUNKS",
+        "brand": "Nutrela",
+        "netQuantity": "225 g (200g+25g)*",
+        "mrp": "Rs. 55.00",
+        "manufacturer": "Manufactured & Marketed By : Patanjali Foods Limited, (TC) Talawali Chanda, A.B. Road, P.O. Mangliya, Indore, Madhya Pradesh-453771 Lic.No.10012026000040",
+        "manufactureDate": "25/08/26",
+        "expiryDate": "24/08/27",
+        "consumerCare": "For Consumer Care Contact : Manager-Marketing, Patanjali Foods Limited, 616, Tulsiani Chambers, Nariman Point, Mumbai-400021, Maharashtra. 18001804109 wecare@patanjalifoods.co.in www.nutrelahealth.com",
+        "countryOfOrigin": null,
+        "unitSalePrice": "Rs. 0.28/g"
+      },
+      "expectedConflicts": [],
+      "images": [
+        {
+          "imageId": "IMG-BENCH-003-F_180",
+          "file": "multi-image/PRD-BENCH-003/1000346908.webp",
+          "labelSide": "Front Label",
+          "qualityCategory": "rotated",
+          "hasSmallPrint": true,
+          "expectedRotation": 180,
+          "sha256": "784edb2189bafc13f49e3216d6b2ae868239d0d7c13d56f20d657c105b9cedf3",
+          "verification": {
+            "verifiedBy": "pending-human-review",
+            "verifiedAt": "2026-11-29",
+            "doubleChecked": false
+          },
+          "visibleDeclarations": {
+            "productName": "Nutrela SOYA CHUNKS",
+            "brand": "Nutrela",
+            "netQuantity": null,
+            "mrp": null,
+            "manufacturer": null,
+            "manufactureDate": null,
+            "expiryDate": null,
+            "consumerCare": null,
+            "countryOfOrigin": null,
+            "unitSalePrice": null
+          }
+        },
+        {
+          "imageId": "IMG-BENCH-003-B_180",
+          "file": "multi-image/PRD-BENCH-003/1000346909.webp",
+          "labelSide": "Back Label",
+          "qualityCategory": "rotated",
+          "hasSmallPrint": true,
+          "expectedRotation": 180,
+          "sha256": "03ff05218b5331b02344aa5ba50fe023c3558ed417b43a62723238dfc70dfa51",
+          "verification": {
+            "verifiedBy": "pending-human-review",
+            "verifiedAt": "2026-11-29",
+            "doubleChecked": false
+          },
+          "visibleDeclarations": {
+            "productName": "Nutrela SOYA CHUNKS",
+            "brand": "Nutrela",
+            "netQuantity": "225 g (200g+25g)*",
+            "mrp": "Rs. 55.00",
+            "manufacturer": "Manufactured & Marketed By : Patanjali Foods Limited, (TC) Talawali Chanda, A.B. Road, P.O. Mangliya, Indore, Madhya Pradesh-453771 Lic.No.10012026000040",
+            "manufactureDate": "25/08/26",
+            "expiryDate": "24/08/27",
+            "consumerCare": "For Consumer Care Contact : Manager-Marketing, Patanjali Foods Limited, 616, Tulsiani Chambers, Nariman Point, Mumbai-400021, Maharashtra. 18001804109 wecare@patanjalifoods.co.in www.nutrelahealth.com",
+            "countryOfOrigin": null,
+            "unitSalePrice": "Rs. 0.28/g"
+          }
+        }
+      ]
+    }
+  ]
+}

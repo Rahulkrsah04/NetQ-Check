@@ -1,4 +1,4 @@
-import { useState } from 'react';
+﻿import { useState } from 'react';
 import { User, Bell, Shield, Database, Info, Save, ScrollText, UserCheck } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import Button from '../components/ui/Button';
@@ -32,10 +32,10 @@ export default function Settings() {
         <div className="card">
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-2">
-              <User className="w-4 h-4 text-primary" />
+              <User className="w-4 h-4 text-[#0F766E] dark:text-[#2DD4BF]" />
               <h2 className="section-title text-sm">Authenticated Inspector Profile</h2>
             </div>
-            <span className="text-xs font-bold text-teal-800 bg-teal-50 px-2.5 py-1 rounded border border-teal-200">
+            <span className="text-xs font-bold text-[var(--text-primary)] bg-[var(--bg-elevated)] px-2.5 py-1 rounded border border-[var(--color-border)]">
               Active Role: {user?.role || 'INSPECTOR'}
             </span>
           </div>
@@ -60,17 +60,17 @@ export default function Settings() {
           </div>
 
           {/* Role Authority Management with Strict RBAC Controls */}
-          <div className="mt-4 p-4 bg-slate-50 rounded-xl border border-slate-200">
+          <div className="mt-4 p-4 bg-[var(--bg-secondary)] rounded-lg border border-[var(--color-border)]">
             <div className="flex items-center justify-between flex-wrap gap-3">
               <div>
-                <div className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
-                  <UserCheck className="w-4 h-4 text-teal-700" />
+                <div className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
+                  <UserCheck className="w-4 h-4 text-[#0F766E] dark:text-[#2DD4BF]" />
                   <span>Authority Designation:</span>
-                  <span className="px-2 py-0.5 bg-teal-100 text-teal-800 font-extrabold rounded text-[11px]">
+                  <span className="px-2 py-0.5 bg-[#0F766E]/10 dark:bg-[#0F766E]/25 text-[var(--text-primary)] border border-[#0F766E]/30 dark:border-[#2DD4BF]/35 font-extrabold rounded text-[11px]">
                     {user?.role || ROLES.INSPECTOR}
                   </span>
                 </div>
-                <p className="text-[11px] text-slate-500 mt-1 max-w-md">
+                <p className="text-[11px] text-[var(--text-secondary)] mt-1 max-w-md">
                   {canSwitchRole()
                     ? 'Administrative privilege delegation & role test switcher (explicit confirmation required).'
                     : 'Field Inspectors have fixed statutory authority. Privilege elevation is restricted; please sign in with Supervisor or Admin credentials.'}
@@ -79,7 +79,7 @@ export default function Settings() {
 
               {canSwitchRole() ? (
                 <div className="flex items-center gap-2">
-                  <label htmlFor="settings-role-select" className="text-[11px] font-semibold text-slate-600">
+                  <label htmlFor="settings-role-select" className="text-[11px] font-semibold text-[var(--text-secondary)]">
                     Delegated Role:
                   </label>
                   <select
@@ -96,7 +96,7 @@ export default function Settings() {
                         }
                       }
                     }}
-                    className="form-input text-xs font-semibold text-teal-800 bg-white py-1.5 px-3 w-44 rounded-lg border-teal-300 shadow-2xs"
+                    className="form-input text-xs font-semibold text-[var(--text-primary)] bg-[var(--bg-main)] py-1.5 px-3 w-44 rounded-lg border-[var(--color-border)]"
                   >
                     {getPermittedTargetRoles().map((role) => (
                       <option key={role} value={role}>
@@ -110,15 +110,15 @@ export default function Settings() {
                   </select>
                 </div>
               ) : (
-                <div className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-200/80 text-slate-700 rounded-lg text-xs font-semibold select-none">
-                  <Shield className="w-3.5 h-3.5 text-slate-500" />
+                <div className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[var(--bg-elevated)] text-[var(--text-secondary)] border border-[var(--color-border)] rounded-lg text-xs font-semibold select-none">
+                  <Shield className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
                   <span>Privilege Elevation Locked</span>
                 </div>
               )}
             </div>
 
             {/* Regulatory prototype boundary notice */}
-            <div className="mt-3 pt-2.5 border-t border-slate-200/80 text-[10px] text-slate-400 leading-normal">
+            <div className="mt-3 pt-2.5 border-t border-[var(--color-border)] text-[10px] text-[var(--text-secondary)] leading-normal">
               Notice: Prototype role-based access control enforces client routing boundaries. In production deployment, all statutory permissions and records are verified by authoritative backend services.
             </div>
           </div>
@@ -126,12 +126,12 @@ export default function Settings() {
 
         {/* Audit Log Shortcut for Admins & Supervisors */}
         {checkRole([ROLES.ADMIN, ROLES.SUPERVISOR]) && (
-          <div className="card bg-teal-50/60 border-2 border-teal-200 p-4 flex items-center justify-between flex-wrap gap-3">
+          <div className="card bg-[var(--bg-secondary)] border border-[var(--color-border)] p-4 flex items-center justify-between flex-wrap gap-3">
             <div className="flex items-center gap-3">
-              <ScrollText className="w-6 h-6 text-teal-700 flex-shrink-0" />
+              <ScrollText className="w-6 h-6 text-[#0F766E] dark:text-[#2DD4BF] flex-shrink-0" />
               <div>
-                <h3 className="text-sm font-bold text-slate-900">Statutory Audit Trail Logs</h3>
-                <p className="text-xs text-slate-600">Access immutable system audit trail for legal compliance verification</p>
+                <h3 className="text-sm font-bold text-[var(--text-primary)]">Statutory Audit Trail Logs</h3>
+                <p className="text-xs text-[var(--text-secondary)]">Access immutable system audit trail for legal compliance verification</p>
               </div>
             </div>
             <Link to="/audit" className="btn btn-primary btn-sm flex items-center gap-1.5">
@@ -143,7 +143,7 @@ export default function Settings() {
         {/* OCR Settings */}
         <div className="card">
           <div className="flex items-center gap-2 mb-4">
-            <Database className="w-4 h-4 text-primary" />
+            <Database className="w-4 h-4 text-[#0F766E] dark:text-[#2DD4BF]" />
             <h2 className="section-title text-sm">OCR Vision & Extraction Configuration</h2>
           </div>
           <div>
@@ -158,7 +158,7 @@ export default function Settings() {
               <option value="tesseract">Tesseract.js WASM Engine (Client-side)</option>
               <option value="google-vision">Google Cloud Vision API (Enterprise Production)</option>
             </select>
-            <p className="text-xs text-gray-500 mt-1.5">
+            <p className="text-xs text-[var(--text-secondary)] mt-1.5">
               Configured for automated declaration parsing under Legal Metrology (Packaged Commodities) Rules, 2011.
             </p>
           </div>
@@ -167,21 +167,21 @@ export default function Settings() {
         {/* Notifications */}
         <div className="card">
           <div className="flex items-center gap-2 mb-4">
-            <Bell className="w-4 h-4 text-primary" />
+            <Bell className="w-4 h-4 text-[#0F766E] dark:text-[#2DD4BF]" />
             <h2 className="section-title text-sm">Compliance Notifications</h2>
           </div>
           <div className="flex items-center justify-between">
             <div>
-              <div className="text-sm font-medium text-navy">Non-Compliance Alerts</div>
-              <div className="text-xs text-gray-400">Trigger instant alert when mandatory declarations are missing</div>
+              <div className="text-sm font-medium text-[var(--text-primary)]">Non-Compliance Alerts</div>
+              <div className="text-xs text-[var(--text-secondary)]">Trigger instant alert when mandatory declarations are missing</div>
             </div>
             <button
               id="notifications-toggle"
               onClick={() => setNotifications(!notifications)}
-              className={`w-10 h-5.5 rounded-full transition-colors relative ${notifications ? 'bg-primary' : 'bg-gray-200'}`}
+              className={`w-10 h-5.5 rounded-full transition-colors relative ${notifications ? 'bg-[#0F766E]' : 'bg-[var(--color-border)]'}`}
               style={{ height: '22px' }}
             >
-              <span className={`absolute top-0.5 w-4 h-4 bg-white rounded-full shadow transition-transform ${notifications ? 'translate-x-5' : 'translate-x-0.5'}`} />
+              <span className={`absolute top-0.5 w-4 h-4 bg-[var(--text-primary)] rounded-full shadow transition-transform ${notifications ? 'translate-x-5' : 'translate-x-0.5'}`} />
             </button>
           </div>
         </div>
@@ -189,21 +189,21 @@ export default function Settings() {
         {/* Database & Repository Architecture */}
         <div className="card">
           <div className="flex items-center gap-2 mb-4">
-            <Shield className="w-4 h-4 text-primary" />
+            <Shield className="w-4 h-4 text-[#0F766E] dark:text-[#2DD4BF]" />
             <h2 className="section-title text-sm">Database & Repository Architecture</h2>
           </div>
           <div className="space-y-2 text-xs">
-            <div className="flex justify-between py-2 border-b border-border">
-              <span className="text-gray-500">Repository Mode</span>
-              <span className="text-teal-800 font-bold">Local Repository Adapter (Phase 4 Ready)</span>
+            <div className="flex justify-between py-2 border-b border-[var(--color-border)]">
+              <span className="text-[var(--text-secondary)]">Repository Mode</span>
+              <span className="text-[var(--text-primary)] font-bold">Local Repository Adapter (Phase 4 Ready)</span>
             </div>
-            <div className="flex justify-between py-2 border-b border-border">
-              <span className="text-gray-500">Firebase Migration Interface</span>
-              <span className="text-emerald-700 font-semibold">Ready for Firebase Integration</span>
+            <div className="flex justify-between py-2 border-b border-[var(--color-border)]">
+              <span className="text-[var(--text-secondary)]">Firebase Migration Interface</span>
+              <span className="text-emerald-700 dark:text-emerald-300 font-semibold">Ready for Firebase Integration</span>
             </div>
             <div className="flex justify-between py-2">
-              <span className="text-gray-500">Rule Engine Version</span>
-              <span className="text-slate-900 font-mono font-bold">PC_RULES_2011_V1 (Engine v3.0.0)</span>
+              <span className="text-[var(--text-secondary)]">Rule Engine Version</span>
+              <span className="text-[var(--text-primary)] font-mono font-bold">PC_RULES_2011_V1 (Engine v3.0.0)</span>
             </div>
           </div>
         </div>

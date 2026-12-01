@@ -1,0 +1,2 @@
+-- Migration 001: Initial NetQ Check SQLite Schema
+-- Applied by DatabaseManager.initialize() via schema.sql
