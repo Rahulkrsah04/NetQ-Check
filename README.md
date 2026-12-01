@@ -4,44 +4,74 @@
 
 > Scan. Verify. Comply.
 
-A full-stack web application for screening packaged commodity labels against the **Legal Metrology (Packaged Commodities) Rules, 2011** (India).
+A full-stack compliance inspection web application for screening packaged commodity labels against the **Legal Metrology (Packaged Commodities) Rules, 2011** (India).
 
 ---
 
 ## Key Features
 
-- **Multi-Image Upload & Live Camera Capture** — Supports Front, Back, and additional side/panel label images via drag-and-drop or live device camera.
-- **OpenCV Image Preprocessing & Orientation Recovery** — Python backend (`python-backend/image_processor.py`, `python-backend/ocr/orientation.py`) performs controlled aspect-preserving scaling, adaptive contrast handling, and OSD orientation recovery while preserving original bounding-box coordinate frames.
-- **Python Tesseract OCR Pipeline** — Server-side OCR extraction (`pytesseract` + Tesseract `eng`), multi-image declaration parsing, noise rejection, and canonical normalization (`python-backend/parser/`, `python-backend/normalization/`).
-- **Legal Metrology Compliance Engine (`PC_RULES_2011_V1`)** — Evaluates `REQ_01` through `REQ_10` in Python (`python-backend/compliance/`) with PASS, FAIL, REVIEW, and NOT_APPLICABLE statuses, category applicability, and manual-review propagation.
-- **Manual Verification & Evidence Viewer** — Inspectors can manually verify or correct uncertain/missing declarations while preserving original OCR values, confidence scores, source image IDs, bounding boxes, and rejection reasons, backed by persisted server image URLs.
-- **SQLite Persistence & On-Disk Image Storage** — Stores products, scans, uploaded images (with SHA-256 checksums and path-traversal validation), declarations, compliance assessments, and audit logs atomically (`python-backend/database/`, `python-backend/persistence_service.py`).
-- **PDF Compliance Reports** — Client-side PDF report generation via `jsPDF` distinguishing verified fields, manual-review fields, rejected noise, and missing declarations (`src/services/reportService.js`).
-- **Server-Side Auth, RBAC & Hardening** — SQLite-backed users with salted `werkzeug.security` password hashes, HMAC-SHA256 `HttpOnly` cookie + Bearer session tokens, `INSPECTOR` / `SUPERVISOR` / `ADMIN` access control, per-IP rate limiting, and configurable CORS allowlists.
-- **Dark & Bright Themes** — Full application support for Dark and Bright themes with Deep Teal + Navy NetQ Check branding.
+- **Multi-Image Upload & Live Camera Capture** — Supports Front, Back, and additional side/panel label images via drag-and-drop (`react-dropzone`) or live device camera (`LiveCameraScanner`), with client-side quality diagnostics (resolution, lighting, blur) and rotation controls.
+- **OpenCV Image Preprocessing & Orientation Recovery** — Server-side Python pipeline (`python-backend/image_processor.py`, `python-backend/ocr/orientation.py`) performs controlled aspect-preserving scaling, adaptive contrast normalization, and Tesseract OSD orientation recovery while preserving original bounding-box coordinate frames.
+- **Python Tesseract OCR, Noise Guard & Normalization** — Server-side OCR extraction (`pytesseract` + Tesseract `eng` + Pillow + OpenCV), multi-image declaration parsing (`python-backend/parser/`), clipped-fragment / noise rejection, OCR line-confidence propagation, and canonical unit/currency/date/contact normalization (`python-backend/normalization/`). No mock OCR or client-side WASM OCR runs in the inspection workflow.
+- **Python Legal Metrology Compliance Engine (`PC_RULES_2011_V1`)** — Evaluates `REQ_01` through `REQ_10` in Python (`python-backend/compliance/`) with `PASS`, `FAIL`, `REVIEW`, and `NOT_APPLICABLE` outcomes, product-category applicability rules, and manual-review propagation.
+- **Inspector Review & Visual Evidence Mapping** — Inspectors can manually verify or correct uncertain or missing declarations; edits preserve `originalValue`, clear noise flags safely, re-run canonical normalization and compliance evaluation, and link declarations to persisted image regions (`/api/images/<image_id>`).
+- **SQLite Persistence & SHA-256 Local Image Storage** — Atomically stores users, products, scans, uploaded images (with SHA-256 checksums, allowed-extension validation, path-traversal checks, and rollback file cleanup), declarations, compliance assessments, reports, and audit logs (`python-backend/database/`, `python-backend/persistence_service.py`).
+- **Unified PDF Compliance Reports** — Dynamically imported client-side PDF generation via `jsPDF` (`src/services/reportService.js`) consuming unified assessment data so the Product Summary, Detailed Checklist, manual overrides, and persisted SQLite records stay consistent while clearly marking `[Verified]`, `[Needs Manual Review]`, `Not Detected (Rejected OCR Noise)`, and `Missing / Not Detected`.
+- **Server-Side Authentication, RBAC & Hardening** — SQLite-backed user accounts (`users` table) with salted `werkzeug.security` password hashes, HMAC-SHA256 signed session tokens (`HttpOnly` cookie + Bearer header), `INSPECTOR` / `SUPERVISOR` / `ADMIN` RBAC enforcement, sliding-window per-IP rate limiting, explicit CORS allowlists, and HTTP security headers.
+- **Dark & Bright Themes** — Full interface support for Dark and Bright themes with Deep Teal + Navy NetQ Check branding.
 
 ---
 
 ## Technology Stack
 
-| Layer | Technology |
+| Layer | Implemented Technology |
 |---|---|
-| Frontend | React 18 + Vite 5 + React Router (`HashRouter`) |
-| Styling & UI | Tailwind CSS 3, Headless UI, Lucide React, Recharts |
-| Backend API & Static Host | Python 3.11 + Flask + Gunicorn (`python-backend/app.py`) |
-| Image Processing & OCR | OpenCV (`opencv-python-headless`), Pillow, `pytesseract` + Tesseract OCR (`eng`) |
-| Database & File Storage | SQLite (WAL mode, `PRAGMA foreign_keys = ON`) + on-disk image storage |
-| PDF Generation | `jspdf` (dynamically chunked client-side export) |
-| Deployment | Single multi-stage Docker container (`Dockerfile`, `render.yaml`) |
+| Frontend | React 18, Vite 5 (`HashRouter`), Tailwind CSS 3 |
+| Frontend UI & Tooling | Headless UI, Lucide React, Recharts, `react-dropzone`, `react-hot-toast`, `date-fns` |
+| Backend API & Static Host | Python 3.11+, Flask (`ProxyFix`, Flask-CORS), Gunicorn |
+| Image Processing & OCR | Tesseract OCR (`pytesseract`, `eng`), OpenCV (`opencv-python-headless`), Pillow, NumPy |
+| Compliance & Normalization | Python rule engine (`python-backend/compliance/`, `parser/`, `normalization/`) |
+| Database | SQLite (`sqlite3`, WAL mode, `PRAGMA foreign_keys = ON`, schema migrations) |
+| Image File Storage | Local filesystem (`NETQ_UPLOADS_DIR` / `python-backend/uploads/images`) with SHA-256 checksums |
+| Reporting | Client-side PDF generation (`jspdf`) |
+| Containerization & Hosting | Single multi-stage Docker build (`Dockerfile`, `render.yaml`) |
+
+> **Architecture note:** NetQ Check uses **Python + Flask + SQLite** as its sole backend, authentication, compliance, and persistence layer. It does **not** use Firebase Auth, Firebase Firestore, a Node.js/Express backend server, `tesseract.js` WASM OCR, or Mock OCR in its active runtime architecture. Node.js is used only at build/development time for Vite bundling and JavaScript unit tests.
+
+---
+
+## Architecture Overview
+
+```text
+React 18 + Vite UI (src/)
+   │  AuthContext -> /api/auth/* (HMAC-SHA256 HttpOnly cookie + Bearer session)
+   │  ScanProduct -> Multi-image upload / camera + quality diagnostics
+   ▼
+Python Flask API (python-backend/app.py)
+   ├─► /ocr/extract         -> OpenCV + Pillow + Orientation Recovery + pytesseract (Tesseract)
+   ├─► /ocr/parse           -> Declaration extraction, clipped-noise guard, bbox/confidence map
+   ├─► /ocr/normalize       -> Canonical units (g/kg/ml/L), currency (INR), dates, contacts
+   ├─► /compliance/evaluate -> PC_RULES_2011_V1 (REQ_01..REQ_10) + applicability + scoring
+   └─► /api/inspections     -> Atomic SQLite transaction + SHA-256 local disk image storage
+          │
+          ▼
+SQLite DB + On-Disk Images ──► /api/inspections, /api/images/<id>, /api/audit-logs
+          │
+          ▼
+PDF Report Export (src/services/reportService.js + jsPDF)
+```
+
+- **Same-Origin Production Serving:** In production (`Dockerfile`), Flask serves the compiled Vite SPA (`dist/`) from `/` and handles all `/health`, `/preprocess`, `/ocr/*`, `/compliance/*`, and `/api/*` API routes on a single domain and port.
+- **Local Development Proxy:** During development, `vite.config.js` proxies `/health`, `/preprocess`, `/ocr`, `/compliance`, and `/api` from `http://localhost:5173` directly to Flask on `http://127.0.0.1:5001`.
 
 ---
 
 ## Local Development Setup
 
 ### Prerequisites
-- **Node.js** 18+ (20 recommended)
 - **Python** 3.11+
-- **Tesseract OCR** (`tesseract` binary with English `eng` language data)
+- **Tesseract OCR** (`tesseract` binary installed with English `eng` language data)
+- **Node.js** 18+ (`20` recommended — required for Vite frontend build/dev server and JS test suite)
 
 ### 1. Install dependencies
 
@@ -55,67 +85,79 @@ pip install -r requirements.txt
 cd ..
 ```
 
-### 2. Configure environment
+### 2. Configure environment variables
 
-```bash
-cp .env.example .env
+> **Important:** `python-backend/app.py` reads directly from process environment variables (it does not load `.env` via `python-dotenv`). Export backend variables in your shell before starting `app.py`. Copy `.env.example` to `.env` only if you need optional `VITE_*` frontend overrides.
+
+**Windows (PowerShell):**
+
+```powershell
+cd python-backend
+$env:TESSERACT_CMD = "C:\Program Files\Tesseract-OCR\tesseract.exe"
+$env:NETQ_ENABLE_DEMO_AUTH = "true"   # optional: enables academic demo sign-in personas
+python app.py
+# Backend listens on http://127.0.0.1:5001
 ```
 
-Set `TESSERACT_CMD` if `tesseract` is not on your system `PATH` (for example on Windows: `C:\Program Files\Tesseract-OCR\tesseract.exe`), and set `NETQ_ENABLE_DEMO_AUTH=true` if you want 1-click academic demo sign-in enabled locally.
-
-### 3. Run the Python backend
+**macOS / Linux (Bash/Zsh):**
 
 ```bash
 cd python-backend
+export TESSERACT_CMD="$(which tesseract)"
+export NETQ_ENABLE_DEMO_AUTH=true     # optional: enables academic demo sign-in personas
 python app.py
-# Listens on http://127.0.0.1:5001
+# Backend listens on http://127.0.0.1:5001
 ```
 
-### 4. Run the Vite frontend
+### 3. Run the React + Vite frontend
+
+In a separate terminal at the repository root:
 
 ```bash
 npm run dev
-# Opens http://localhost:5173 (proxies /health, /preprocess, /ocr, /compliance, /api to 127.0.0.1:5001)
+# Opens http://localhost:5173 (proxies /health, /preprocess, /ocr, /compliance, /api -> 127.0.0.1:5001)
 ```
 
 ---
 
 ## Production Build & Docker / Render Deployment
 
-The repository uses a single multi-stage [Dockerfile](Dockerfile) that builds the React/Vite bundle (`dist/`) and serves both the frontend SPA and Python/Tesseract/SQLite backend through Gunicorn on `$PORT`.
+The repository provides a single multi-stage [Dockerfile](Dockerfile) that builds the Vite bundle (`dist/`) in Stage 1 (`node:20-slim`) and runs Flask + Gunicorn + OpenCV + Tesseract (`python:3.11-slim`) in Stage 2, serving both the frontend and backend API on `$PORT`.
 
 ### Environment Variables
 
 | Variable | Purpose |
 |---|---|
-| `PORT` | Server listen port (default `5001`, injected automatically by Render) |
-| `TESSERACT_CMD` | Path to `tesseract` binary (e.g. `/usr/bin/tesseract` in Docker) |
+| `PORT` | Server listen port (default `5001`, set automatically by Render) |
+| `TESSERACT_CMD` | Path to the `tesseract` binary (e.g. `/usr/bin/tesseract` in Docker) |
 | `NETQ_DB_PATH` | SQLite database file path (e.g. `/var/data/netq_check.sqlite3` on persistent disk) |
-| `NETQ_UPLOADS_DIR` | Directory for uploaded original product images (e.g. `/var/data/uploads/images`) |
-| `NETQ_AUTH_SECRET` | Secret key for HMAC-SHA256 session tokens (`generateValue: true` in `render.yaml`) |
-| `NETQ_ENABLE_DEMO_AUTH` | Set `"true"` to enable `/api/auth/demo-login` for academic demos, `"false"` to disable |
-| `ALLOWED_ORIGINS` | Comma-separated CORS origins (leave unset for same-origin single-container hosting) |
-| `LOG_LEVEL` | Backend logging level (`INFO` recommended) |
+| `NETQ_UPLOADS_DIR` | Directory for persisted label images (e.g. `/var/data/uploads/images`) |
+| `NETQ_AUTH_SECRET` | Secret key for HMAC-SHA256 session tokens (auto-generated in `render.yaml`) |
+| `NETQ_ENABLE_DEMO_AUTH` | Set `"true"` to enable `/api/auth/demo-login` academic demo personas, `"false"` to disable |
+| `NETQ_DEMO_INSPECTOR_PASSWORD`, `NETQ_DEMO_SUPERVISOR_PASSWORD`, `NETQ_DEMO_ADMIN_PASSWORD` | Optional custom passwords for seeded demo user accounts (`auth_service.py`) |
+| `ALLOWED_ORIGINS` | Comma-separated CORS allowlist when frontend and backend use separate origins |
+| `LOG_LEVEL` | Backend log level (`INFO` recommended) |
 
 ### Render Deployment Notes
 
-- **Free Tier (`$0/month`):** Deploys directly from `Dockerfile` on branch `deploy/render-production` (`--workers 1 --threads 2`, `OMP_THREAD_LIMIT=1`). Free web services sleep after 15 minutes of inactivity and use ephemeral storage (SQLite DB and uploaded images reset on container sleep/restart).
-- **Starter Plan (`render.yaml` Blueprint):** Configures a 1 GB Render Persistent Disk at `/var/data` (`NETQ_DB_PATH` and `NETQ_UPLOADS_DIR`) so inspection history and uploaded images persist across restarts and redeployments.
+- **Free Plan (`$0/month`):** Deploy directly from `Dockerfile` on branch `deploy/render-production` (`--workers 1 --threads 2`, `OMP_THREAD_LIMIT=1`). Free web services spin down after inactivity and use ephemeral local storage (SQLite DB and uploaded images reset on container sleep or redeploy).
+- **Starter Plan (`render.yaml` Blueprint):** Configures a `1 GB` Render Persistent Disk mounted at `/var/data` (`NETQ_DB_PATH` and `NETQ_UPLOADS_DIR`) so inspection history and uploaded images persist across restarts and redeployments.
 
 ---
 
 ## Testing & Build Verification
 
 ```bash
-# 1. Python backend test suites (OCR, parser, normalization, compliance, SQLite, API, auth/RBAC)
+# 1. Python backend tests (OpenCV preprocessing, Tesseract OCR, parser, normalization, compliance, SQLite, API, auth/RBAC)
 cd python-backend
 python -m unittest discover -p "test_*.py" -v
 cd ..
 
-# 2. Frontend unified JS test suite + Phase 10E/10G + JS/Python parity check
+# 2. Frontend unified JS test suite + Phase 10E/10G/10I + JS/Python parity check
 npm test
 node src/services/__tests__/phase10ePythonPipeline.test.js
 node src/services/__tests__/phase10gCompliancePersistence.test.js
+node src/services/__tests__/phase10iReportConsistency.test.js
 node scripts/verifyComplianceParity.mjs
 
 # 3. Production Vite build
@@ -127,35 +169,37 @@ npm run build
 ## Project Structure
 
 ```text
-Dockerfile                 Multi-stage Node (Vite build) + Python/Gunicorn/Tesseract image
-render.yaml                Render Blueprint (Docker Web Service + /var/data Persistent Disk)
-.env.example               Documented environment configuration template
+Dockerfile                   Multi-stage Node (Vite build) + Python/Flask/Gunicorn/Tesseract image
+render.yaml                  Render Blueprint (Docker Web Service + /var/data Persistent Disk)
+.env.example                 Environment variable reference template
+.dockerignore                Excludes node_modules, dist, DB files, uploads, benchmarks, and Python tests
 python-backend/
-  app.py                   Flask API + static React SPA serving + ProxyFix + error handlers
-  auth_service.py          SQLite users auth, salted hashes, signed sessions, RBAC
-  security.py              CORS allowlist, per-IP rate limiting, HTTP security headers
-  image_processor.py       OpenCV label preprocessing & validation
-  persistence_service.py   Atomic inspection transactions, SHA-256 image storage, audit queries
-  ocr/                     Tesseract engine, confidence, orientation recovery, bbox mapping
-  parser/                  Declaration extraction, noise guard, multi-image fusion, evidence map
-  normalization/           Canonical unit, currency, date, manufacturer & contact normalization
-  compliance/              PC_RULES_2011_V1 rules (REQ_01..REQ_10), applicability & scoring
-  database/                SQLite schema, connection/WAL manager, migrations, repositories
+  app.py                     Flask REST API, static Vite SPA host, ProxyFix, error handlers
+  auth_service.py            SQLite users, salted password hashing, HMAC-SHA256 sessions, RBAC
+  security.py                CORS allowlist, per-IP sliding-window rate limiter, security headers
+  image_processor.py         OpenCV label validation and preprocessing pipeline
+  persistence_service.py     Atomic SQLite transactions, SHA-256 local disk storage, audit queries
+  ocr/                       Tesseract OCR engine, confidence extraction, orientation recovery, bbox map
+  parser/                    10-field declaration extractors, noise guard, fusion, evidence mapper
+  normalization/             Canonical unit, INR price, date, manufacturer, and contact normalizers
+  compliance/                PC_RULES_2011_V1 rule registry (REQ_01..REQ_10), applicability, scoring
+  database/                  SQLite schema, WAL connection/transaction manager, repositories
+  test_*.py                  Python unit and Flask API integration tests
 src/
-  components/              Navigation, auth route guards, upload, live camera, evidence gallery, UI
-  contexts/                AuthContext (server sessions) & ThemeContext (Dark/Bright)
-  layouts/                 PublicLayout & DashboardLayout
-  pages/                   Landing, Login, Dashboard, ScanProduct, ComplianceResult, History, etc.
-  services/                Python OCR/compliance/persistence clients, PDF report generator, tests
+  components/                Navigation, RBAC route guards, upload, live camera, evidence viewer, UI
+  contexts/                  AuthContext (Flask session state) & ThemeContext (Dark/Bright)
+  layouts/                   PublicLayout & DashboardLayout (AppLayouts.jsx)
+  pages/                     Landing, Login, Dashboard, ScanProduct, ComplianceResult, History, Reports, etc.
+  services/                  Python OCR/compliance/persistence clients, jsPDF report builder, JS tests
 scripts/
-  runAllTests.js           Unified JS test runner
-  verifyComplianceParity.mjs  JS vs Python compliance parity suite
+  runAllTests.js             Unified JS test runner
+  verifyComplianceParity.mjs Cross-runtime JS vs Python compliance parity suite
 ```
 
 ---
 
 ## Legal Disclaimer
 
-This system provides automated preliminary compliance screening based on available label images and extracted declarations. It is intended for academic demonstration and screening assistance only and does not constitute official Legal Metrology certification or legally binding determination.
+This system provides automated preliminary compliance screening based on available label images and extracted declarations. It is intended for academic demonstration and screening assistance only and does not constitute official Legal Metrology certification or a legally binding determination.
 
 **NetQ Check is not a legal authority.**
