@@ -53,13 +53,6 @@ export default function LandingPage() {
     <div className="min-h-screen">
       {/* Hero Section */}
       <section className="bg-[#142B3B] dark:bg-[#0D1624] text-white py-20 relative overflow-hidden border-b border-[var(--color-border)]">
-        {/* Subtle background pattern */}
-        <div className="absolute inset-0 opacity-5">
-          <div className="absolute top-10 right-10 w-64 h-64 rounded-full border-2 border-white" />
-          <div className="absolute top-32 right-32 w-40 h-40 rounded-full border border-white" />
-          <div className="absolute bottom-10 left-10 w-48 h-48 rounded-full border border-white" />
-        </div>
-
         <div className="page-container relative">
           <div className="grid lg:grid-cols-2 gap-12 items-center">
             {/* Left: Content */}
