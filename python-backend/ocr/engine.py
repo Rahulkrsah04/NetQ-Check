@@ -27,6 +27,11 @@ from .orientation import (
     should_accept_rotation,
 )
 from .response_schema import build_ocr_response
+from .roi_recovery import (
+    merge_dense_psm6_lines,
+    needs_dot_matrix_recovery,
+    recover_dot_matrix_regions,
+)
 from .tess_capi import extract_words_and_lines_capi, get_capi_version
 from .tesseract_config import SUPPORTED_LANGUAGES, TesseractConfig, resolve_tesseract_executable
 from .text_extractor import extract_words_and_lines
@@ -191,15 +196,19 @@ class PythonOcrEngine:
             zero_score = 0.0
             best_score = 0.0
 
-            def _run_data_gray(gray_candidate: np.ndarray) -> tuple[list[Dict[str, Any]], list[Dict[str, Any]], float]:
+            def _run_data_gray(
+                gray_candidate: np.ndarray,
+                psm_override: Optional[int] = None,
+            ) -> tuple[list[Dict[str, Any]], list[Dict[str, Any]], float]:
                 nonlocal ocr_passes, subprocess_calls, worker_mode
                 ocr_passes += 1
+                run_psm = config.psm if psm_override is None else psm_override
                 capi_res = extract_words_and_lines_capi(
                     gray_candidate,
                     tesseract_exe=exe,
                     language=config.language,
                     oem=config.oem,
-                    psm=config.psm,
+                    psm=run_psm,
                 )
                 if capi_res is not None:
                     c_words, c_lines = capi_res
@@ -209,10 +218,15 @@ class PythonOcrEngine:
                 subprocess_calls += 1
                 ch, cw = gray_candidate.shape[:2]
                 pil_cand = Image.fromarray(gray_candidate)
+                run_cli_cfg = (
+                    cli_config
+                    if psm_override is None
+                    else TesseractConfig(language=config.language, psm=run_psm, oem=config.oem).to_cli_config()
+                )
                 dd = pytesseract.image_to_data(
                     pil_cand,
                     lang=config.language,
-                    config=cli_config,
+                    config=run_cli_cfg,
                     output_type=Output.DICT,
                 )
                 c_words, c_lines = extract_words_and_lines(dd, cw, ch)
@@ -222,12 +236,16 @@ class PythonOcrEngine:
             words_0, lines_0, zero_score = _run_data_gray(base_gray)
             ocr_pass0_ms = round((time.perf_counter() - t_p0) * 1000.0, 2)
             words, lines, best_score = words_0, lines_0, zero_score
+            best_gray = base_gray
+            best_rot_code: Optional[int] = None
 
             if auto_orient:
                 orientation_method = "readability_0deg"
                 if zero_score < EARLY_EXIT_READABILITY_SCORE:
                     t_rot0 = time.perf_counter()
                     best_candidate_rot = 0
+                    best_candidate_rot_code: Optional[int] = None
+                    best_candidate_gray = base_gray
                     best_candidate_words = words_0
                     best_candidate_lines = lines_0
                     best_candidate_score = zero_score
@@ -242,6 +260,8 @@ class PythonOcrEngine:
                         c_words, c_lines, c_score = _run_data_gray(cand_gray)
                         if c_score > best_candidate_score:
                             best_candidate_rot = rot
+                            best_candidate_rot_code = cv_rot_code
+                            best_candidate_gray = cand_gray
                             best_candidate_words = c_words
                             best_candidate_lines = c_lines
                             best_candidate_score = c_score
@@ -250,11 +270,33 @@ class PythonOcrEngine:
 
                     if should_accept_rotation(zero_score, best_candidate_rot, best_candidate_score):
                         applied_rotation = best_candidate_rot
+                        best_rot_code = best_candidate_rot_code
+                        best_gray = best_candidate_gray
                         words = best_candidate_words
                         lines = best_candidate_lines
                         best_score = best_candidate_score
                         orientation_method = "readability_fallback"
                     ocr_rot_passes_ms = round((time.perf_counter() - t_rot0) * 1000.0, 2)
+
+            if config.psm == 11 and (len(lines) >= 6 or sum(len(ln.get("text", "")) for ln in lines) >= 120):
+                t_dense0 = time.perf_counter()
+                _, dense_lines, _ = _run_data_gray(best_gray, psm_override=6)
+                lines = merge_dense_psm6_lines(lines, dense_lines)
+                ocr_rot_passes_ms = round(ocr_rot_passes_ms + (time.perf_counter() - t_dense0) * 1000.0, 2)
+
+            if needs_dot_matrix_recovery(lines):
+                t_roi0 = time.perf_counter()
+                raw_src = prep_result.raw_gray_image if prep_result.raw_gray_image is not None else best_gray
+                if prep_result.raw_gray_image is not None and best_rot_code is not None:
+                    raw_src = cv2.rotate(prep_result.raw_gray_image, best_rot_code)
+                roi_lines = recover_dot_matrix_regions(
+                    raw_src,
+                    lines,
+                    lambda img_cand, psm_mode: _run_data_gray(img_cand, psm_override=psm_mode)[:2],
+                )
+                if roi_lines:
+                    lines.extend(roi_lines)
+                ocr_rot_passes_ms = round(ocr_rot_passes_ms + (time.perf_counter() - t_roi0) * 1000.0, 2)
 
             raw_text = _reconstruct_raw_text(lines)
 

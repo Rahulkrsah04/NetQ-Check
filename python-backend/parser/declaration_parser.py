@@ -265,22 +265,32 @@ def parse_ocr_declarations(
     )
 
     mfg_date_res = dates_res["manufactureDate"]
+    mfg_date_matcher = (
+        re.compile(re.escape(mfg_date_res["value"]).replace(r"\/", r"[\/.\-]?").replace(r"\-", r"[\/.\-]?"), re.IGNORECASE)
+        if mfg_date_res.get("value")
+        else re.compile(r"mfg|mfd|packed|pkd|date\s*of", re.IGNORECASE)
+    )
     mfg_date_field = _finalize_standard_field(
         field_key="manufactureDate",
         extracted=mfg_date_res,
         lines=lines,
-        bbox_matcher=mfg_date_res.get("value") or re.compile(r"mfg|mfd|packed|pkd|date\s*of", re.IGNORECASE),
+        bbox_matcher=mfg_date_matcher,
         source_image_id=source_image_id,
         source_image_type=source_image_type,
         not_detected_remark="Manufacturing date not detected",
     )
 
     exp_date_res = dates_res["expiryDate"]
+    exp_date_matcher = (
+        re.compile(re.escape(exp_date_res["value"]).replace(r"\/", r"[\/.\-]?").replace(r"\-", r"[\/.\-]?"), re.IGNORECASE)
+        if exp_date_res.get("value")
+        else re.compile(r"best\s*before|use\s*by|exp|expiry", re.IGNORECASE)
+    )
     exp_date_field = _finalize_standard_field(
         field_key="expiryDate",
         extracted=exp_date_res,
         lines=lines,
-        bbox_matcher=exp_date_res.get("value") or re.compile(r"best\s*before|use\s*by|exp|expiry", re.IGNORECASE),
+        bbox_matcher=exp_date_matcher,
         source_image_id=source_image_id,
         source_image_type=source_image_type,
         not_detected_remark="Expiry date not detected",

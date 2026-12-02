@@ -138,6 +138,35 @@ class TestPythonDeclarationParser(unittest.TestCase):
         self.assertEqual(fused_conflict["conflicts"][0]["field"], "mrp")
         self.assertTrue(fused_conflict["unifiedData"]["mrp"]["manualVerificationRequired"])
 
+    def test_two_column_dotmatrix_promo_weight_usp_mrp_and_dates(self):
+        raw_text = (
+            "Nutrela Soya\n"
+            "Manufactured & Marketed By :\n"
+            "Patanjali Foods Limited, 616, Tulsiani Chambers\n"
+            "Nariman Point, Mumbai-400021, Maharashtra\n"
+            "18001804109 wecare@patanjalifoods.co.in\n"
+            "Co 25 Le SOYACHUNES\n"
+            "Net Qty:\n"
+            "Pkg. Date:\n"
+            "Use by Date:\n"
+            "MRP; USP:\n"
+            "225 g(200g+25g)*\n"
+            "TC26H04A\n"
+            "25-08-26\n"
+            "24-08-27\n"
+            "Rs. 55. 00(Rs.0.28/g)\n"
+        )
+        res = parse_ocr_declarations(raw_text, source_image_id="IMG-DOT", source_image_type="Back Label")
+        self.assertEqual(res["productName"]["value"], "Nutrela Soya")
+        self.assertEqual(res["brand"]["value"], "Nutrela")
+        self.assertEqual(res["netQuantity"]["value"], "225 g")
+        self.assertEqual(res["mrp"]["value"], "₹55.00")
+        self.assertEqual(res["unitSalePrice"]["value"], "Rs.0.28/g")
+        self.assertIn("400021", res["manufacturer"]["value"])
+        self.assertEqual(res["manufactureDate"]["value"], "25-08-26")
+        self.assertEqual(res["expiryDate"]["value"], "24-08-27")
+        self.assertEqual(res["consumerCare"]["value"], "18001804109 | wecare@patanjalifoods.co.in")
+
     def test_flask_ocr_parse_endpoint(self):
         resp = self.client.post(
             "/ocr/parse",

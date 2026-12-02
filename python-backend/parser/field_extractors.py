@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional
 
 from .noise_guard import (
     assess_declaration_value_quality,
+    has_suspicious_clipped_onset,
     is_non_price_identifier,
     safe_contextual_clean,
 )
@@ -50,8 +51,8 @@ def extract_mrp(text: str) -> Dict[str, Any]:
         r"(?:m\.?\s*r\.?\s*p\.?|maximum\s*retail\s*price|max\.?\s*retail\s*price)"
         r"(?:\s*\(?\s*(?:incl\.?|inclusive)\s*(?:of\s*)?(?:all\s*|al\s*)?tax(?:es|e|s)?\s*\)?)?"
         r"\s*[:\-;|]?\s*"
-        r"(?:\b(?:rs\.?|inr|re\.?)|₹|[?*=¥£€]|(?:[zZ2]\s+(?=\d+\.\d{2})))?"
-        r"\s*([\d,]+(?:\.\d{1,2})?)(?!\d|\s*(?:%|percent|off))\b"
+        r"(?:\b(?:rs\.?|inr|re\.?)|₹|[?*=¥£€]|(?:[zZ2]\s+(?=\d+\s*\.\s*\d{2})))?"
+        r"\s*([\d,]+(?:\s*\.\s*(?:\d{1,2}|[OoGgQq]{2}))?)(?!\d|\s*(?:%|percent|off))\b"
         r"(?:\s*\/-)?"
         r"(?:\s*\(?(?:incl\.?|inclusive)\s*(?:of\s*)?(?:all\s*|al\s*)?tax(?:es|e|s)?\)?)?",
         re.IGNORECASE,
@@ -80,6 +81,24 @@ def extract_mrp(text: str) -> Dict[str, Any]:
     is_ambiguous = False
     uncertain_correction = False
 
+    def _clean_currency_digits(raw: str) -> tuple[str, bool]:
+        compact = re.sub(r"\s+", "", raw or "")
+        was_ocr_zero = False
+        if re.search(r"\.[OoGgQq]{2}$", compact):
+            compact = re.sub(r"\.[OoGgQq]{2}$", ".00", compact)
+            was_ocr_zero = True
+        elif re.match(r"^\d+,\d{2}$", compact):
+            compact = compact.replace(",", ".")
+        return compact, was_ocr_zero
+
+    def _strip_parenthesized_usp(line_txt: str) -> str:
+        return re.sub(
+            r"\([^)]*(?:rs\.?|₹|inr|per|\/|\-)\s*[\d.]*\s*(?:per|\/|\-)?\s*(?:kg|g|gm|gms|ml|l|ltr|100\s*g|100\s*ml|9\b)[^)]*\)",
+            "",
+            line_txt,
+            flags=re.IGNORECASE,
+        )
+
     pkg_matches = (
         list(package_mrp_re.finditer(cleaned_text))
         or list(ocr_variant_re.finditer(cleaned_text))
@@ -92,39 +111,64 @@ def extract_mrp(text: str) -> Dict[str, Any]:
     valid_pkg_matches = []
     for m in pkg_matches:
         raw_d = m.group(1)
-        norm_d = raw_d.replace(",", ".") if re.match(r"^\d+,\d{2}$", raw_d) else raw_d
+        norm_d, had_zero_fix = _clean_currency_digits(raw_d)
         val = float(norm_d.replace(",", ""))
-        if not is_non_price_identifier(raw_d, m.group(0)) and 0 < val < 100000:
+        if not is_non_price_identifier(norm_d, m.group(0)) and 0 < val < 100000:
             distinct_pkg_amounts.add(round(val, 2))
-            valid_pkg_matches.append((m, norm_d, val))
+            valid_pkg_matches.append((m, norm_d, val, had_zero_fix))
 
     multi_line_match: Optional[Dict[str, Any]] = None
     if not valid_pkg_matches:
         for i, line in enumerate(lines):
             if re.search(r"(?:m\.?\s*r\.?\s*p\.?|maximum\s*retail\s*price|max\.?\s*retail\s*price)\b", line, re.IGNORECASE):
-                for j in range(i + 1, min(i + 4, len(lines))):
-                    cand = lines[j]
-                    if re.match(r"^(?:batch|lot|b\.?\s*no|\(?incl|\(?inclusive|usp|unit\s*sale\s*price|for\s*sale)", cand, re.IGNORECASE) and not re.search(
-                        r"(?:rs\.?|₹|inr)\s*[\d,]+", cand, re.IGNORECASE
-                    ):
-                        continue
-                    pm = re.search(r"(?:rs\.?|₹|inr|re\.?)?\s*([\d,]+(?:\.\d{1,2})?)(?!\d|\s*(?:%|percent|off))\b(?:\s*\/\-)?", cand, re.IGNORECASE)
-                    if pm and pm.group(1):
-                        raw_digits = pm.group(1)
-                        if not is_non_price_identifier(raw_digits, cand) and not re.search(
-                            r"\b(?:\d{1,2}/\d{2,4}|\d{1,2}%\s*off|discount|save|cal|kcal|g|ml|kg|l)\b",
-                            cand,
-                            re.IGNORECASE,
+                explicit_neighbors = list(range(i + 1, min(i + 25, len(lines)))) + [k for k in range(max(0, i - 4), i)]
+                for require_currency in (True, False):
+                    search_indices = explicit_neighbors if require_currency else list(range(i + 1, min(i + 4, len(lines))))
+                    best_decimal_cand = None
+                    first_cand = None
+                    for j in search_indices:
+                        cand_raw = lines[j]
+                        cand = _strip_parenthesized_usp(cand_raw)
+                        if re.match(r"^(?:batch|lot|b\.?\s*no|\(?incl|\(?inclusive|usp|unit\s*sale\s*price|for\s*sale)", cand, re.IGNORECASE) and not re.search(
+                            r"(?:rs\.?|₹|inr)\s*[\d,]+", cand, re.IGNORECASE
                         ):
-                            parsed_val = float(raw_digits.replace(",", ""))
-                            if 0 < parsed_val < 100000:
-                                multi_line_match = {
-                                    "packageMRP": f"₹{raw_digits}",
-                                    "originalValue": f"{line}\n{cand}",
-                                    "confidence": 0.90,
-                                    "rawDigits": raw_digits,
-                                }
-                                break
+                            continue
+                        if require_currency:
+                            pm = re.search(
+                                r"(?:rs\.?|₹|inr|re\.?)\s*([\d,]+(?:\s*\.\s*(?:\d{1,2}|[OoGgQq]{2}))?)(?!\d|\s*(?:%|percent|off))\b(?:\s*\/\-)?",
+                                cand,
+                                re.IGNORECASE,
+                            )
+                        else:
+                            if re.search(r"[\"'~]|\b(?:af|ef|gf|at|g|gm|gms|ml|kg|l)\b|\d+\s*[a-z]{1,2}\s*\(|2\d{5,}", cand, re.IGNORECASE):
+                                continue
+                            if not re.match(r"^\s*[\d,]+(?:\.\d{1,2})?(?:\s*\/\-)?\s*$", cand):
+                                continue
+                            pm = re.search(r"^\s*([\d,]+(?:\.\d{1,2})?)(?!\d|\s*(?:%|percent|off))\b(?:\s*\/\-)?", cand, re.IGNORECASE)
+                        if pm and pm.group(1):
+                            raw_digits, had_zero_fix = _clean_currency_digits(pm.group(1))
+                            if not is_non_price_identifier(raw_digits, cand) and not re.search(
+                                r"\b(?:\d{1,2}[\/.\-]\d{2,4}|\d{1,2}%\s*off|discount|save|cal|kcal|g|ml|kg|l)\b",
+                                cand,
+                                re.IGNORECASE,
+                            ):
+                                parsed_val = float(raw_digits.replace(",", ""))
+                                if 0 < parsed_val < 100000:
+                                    cand_obj = {
+                                        "packageMRP": f"₹{raw_digits}",
+                                        "originalValue": f"{line}\n{cand_raw}",
+                                        "confidence": 0.78 if (had_zero_fix or j < i or not require_currency) else 0.90,
+                                        "rawDigits": raw_digits,
+                                        "uncertain": had_zero_fix or (j < i) or (not require_currency),
+                                    }
+                                    if re.search(r"\.\d{2}$", raw_digits) and not had_zero_fix:
+                                        best_decimal_cand = cand_obj
+                                        break
+                                    if first_cand is None:
+                                        first_cand = cand_obj
+                    multi_line_match = best_decimal_cand or first_cand
+                    if multi_line_match:
+                        break
                 if multi_line_match:
                     break
 
@@ -136,24 +180,27 @@ def extract_mrp(text: str) -> Dict[str, Any]:
         )
     )
 
-    standalone_re = re.compile(r"(?:\b(?:rs\.?|inr)|₹)\s*([\d,]+(?:\.\d{1,2})?)", re.IGNORECASE)
+    standalone_re = re.compile(r"(?:\b(?:rs\.?|inr)|₹)\s*([\d,]+(?:\s*\.\s*(?:\d{1,2}|[OoGgQq]{2}))?)", re.IGNORECASE)
     standalone_matches: List[Dict[str, Any]] = []
     for line in lines:
+        stripped_line = _strip_parenthesized_usp(line)
         if re.search(
             r"\b(?:unit\s*sale\s*price|usp)\b|(?:per|\/)\s*(?:kg|g|gm|gms|ml|l|ltr|litre|unit|pc|100\s*g|100\s*ml)\b",
-            line,
+            stripped_line,
             re.IGNORECASE,
         ):
             continue
-        for m in standalone_re.finditer(line):
-            num_str = m.group(1)
-            if not is_non_price_identifier(num_str, line):
+        for m in standalone_re.finditer(stripped_line):
+            num_str, had_zero_fix = _clean_currency_digits(m.group(1))
+            if not is_non_price_identifier(num_str, stripped_line):
                 parsed_num = float(num_str.replace(",", ""))
                 if 0 < parsed_num < 100000:
-                    standalone_matches.append({"fullMatch": m.group(0), "amount": parsed_num, "lineText": line})
+                    standalone_matches.append(
+                        {"fullMatch": m.group(0), "amount": parsed_num, "normDigits": num_str, "lineText": line, "uncertain": had_zero_fix}
+                    )
 
     if valid_pkg_matches:
-        first_m, raw_digits, parsed_mrp_val = valid_pkg_matches[0]
+        first_m, raw_digits, parsed_mrp_val, had_zero_fix = valid_pkg_matches[0]
         package_mrp = f"₹{raw_digits}"
         original_value = first_m.group(0).strip()
         is_single_digit = parsed_mrp_val < 10 and not re.search(r"\.\d{1,2}", raw_digits)
@@ -166,7 +213,7 @@ def extract_mrp(text: str) -> Dict[str, Any]:
         else:
             confidence = 0.92
 
-        if re.search(r"l\d+", text, re.IGNORECASE) and package_mrp:
+        if had_zero_fix or (re.search(r"l\d+", text, re.IGNORECASE) and package_mrp):
             uncertain_correction = True
 
         if is_ecommerce and standalone_matches:
@@ -177,6 +224,7 @@ def extract_mrp(text: str) -> Dict[str, Any]:
         package_mrp = multi_line_match["packageMRP"]
         original_value = multi_line_match["originalValue"]
         confidence = multi_line_match["confidence"]
+        uncertain_correction = bool(multi_line_match.get("uncertain"))
         if is_ecommerce and standalone_matches:
             amt = float(multi_line_match["rawDigits"].replace(",", ""))
             other = [m for m in standalone_matches if m["amount"] != amt]
@@ -186,15 +234,21 @@ def extract_mrp(text: str) -> Dict[str, Any]:
         online_selling_price = f"₹{standalone_matches[0]['amount']}"
         package_mrp = None
         confidence = 0.0
-    elif len(standalone_matches) == 1 and not is_ecommerce:
-        amt_str = str(int(standalone_matches[0]["amount"])) if standalone_matches[0]["amount"].is_integer() else str(standalone_matches[0]["amount"])
-        package_mrp = f"₹{amt_str}"
-        is_ambiguous = True
-        original_value = standalone_matches[0]["fullMatch"]
-        confidence = 0.65
-    elif len(standalone_matches) > 1:
-        is_ambiguous = True
-        confidence = 0.40
+    elif standalone_matches and not is_ecommerce:
+        unique_standalone_vals = {round(m["amount"], 2) for m in standalone_matches}
+        if len(unique_standalone_vals) == 1:
+            chosen = standalone_matches[0]
+            package_mrp = f"₹{chosen['normDigits']}"
+            is_ambiguous = True
+            original_value = chosen["fullMatch"]
+            uncertain_correction = bool(chosen.get("uncertain"))
+            has_mrp_context = bool(re.search(r"\b(?:m\.?\s*r\.?\s*p|incl\.?\s*of\s*all\s*tax(?:es)?|u\.?\s*s\.?\s*p)\b", cleaned_text, re.IGNORECASE))
+            confidence = 0.78 if has_mrp_context else 0.65
+            if has_mrp_context and not uncertain_correction:
+                is_ambiguous = False
+        else:
+            is_ambiguous = True
+            confidence = 0.40
 
     not_visible = (package_mrp is None) and (not is_ambiguous)
 
@@ -246,7 +300,7 @@ def extract_net_quantity(text: str) -> Dict[str, Any]:
             return "pcs"
         return u
 
-    boundary = r"(?=[℮e]|[^a-z0-9-]|-(?!\d)|$)"
+    boundary = r"(?=℮|[^a-z0-9-]|-(?!\d)|$)"
 
     labeled_re = re.compile(
         rf"(?:net\s*(?:qty|quantity|wt\.?|weight|vol\.?|volume|content\.?)|n\.?\s*w\.?|quantity|weight|volume|qty)[:\-\.\|]?\s*(\d+(?:\.\d+)?)\s*{unit_pattern}{boundary}",
@@ -265,6 +319,14 @@ def extract_net_quantity(text: str) -> Dict[str, Any]:
 
     standalone_re = re.compile(rf"(\d+(?:\.\d+)?)\s*{unit_pattern}{boundary}", re.IGNORECASE)
     standalone_global_re = re.compile(rf"\b(\d+(?:\.\d+)?)\s*{unit_pattern}{boundary}", re.IGNORECASE)
+    promo_breakdown_re = re.compile(
+        rf"^\s*(?:net\s*(?:qty|quantity|wt\.?|weight)\s*[:\-]?\s*)?(\d+(?:\.\d+)?)\s*{unit_pattern}\s*\(\s*\d+",
+        re.IGNORECASE,
+    )
+    noisy_dotmatrix_breakdown_re = re.compile(
+        r"^\s*(\d+(?:\.\d+)?)\s*(?:[gae]f|at|[ga9]\s*\()\s*[2p][a-z0-9+]{2,}",
+        re.IGNORECASE,
+    )
     nutrition_or_rate_re = re.compile(
         r"\b(?:(?:per|por|p[eo]r)\s*100|(?:per|por|p[eo]r)\s*s[eo]rve|servings?|pack\s*:\s*\d+|energy|protein|carbohydrate|carbs|sugar|added\s*sugars?|fat|total\s*fat|saturated|trans|cholesterol|fibre|fiber|sodium|iodine|lodine|iodate|potassium|calcium|iron|magnesium|zinc|vitamin|kcal|mcg|µg|rda|nutritional?|approx(?:imate)?|unit\s*sale\s*price|usp)\b|(?:per|por|\/)\s*(?:100\s*g|100\s*ml|kg|g|gm|ml|l)\b|\[\s*\d{1,3}\s*\]|\(\s*%\s*\)",
         re.IGNORECASE,
@@ -286,9 +348,24 @@ def extract_net_quantity(text: str) -> Dict[str, Any]:
     )
 
     if has_pkg_context:
-        for line in [ln.strip() for ln in cleaned_text.split("\n") if ln.strip()]:
+        non_empty_lines = [ln.strip() for ln in cleaned_text.split("\n") if ln.strip()]
+        for line in non_empty_lines:
             if nutrition_or_rate_re.search(line):
                 continue
+            if re.search(r"\b(?:extra|free)\b", line, re.IGNORECASE) and not re.search(r"\b(?:net\s*(?:qty|quantity|wt)|qty)\b", line, re.IGNORECASE):
+                continue
+
+            pbm = promo_breakdown_re.match(line)
+            if pbm and float(pbm.group(1)) > 0:
+                unit = normalize_unit(pbm.group(2))
+                if unit != "mg":
+                    return {
+                        "value": f"{pbm.group(1)} {unit}",
+                        "originalValue": line,
+                        "confidence": 0.88,
+                        "uncertainCorrection": False,
+                    }
+
             if len(standalone_global_re.findall(line)) > 1:
                 continue
             m = standalone_re.search(line)
@@ -307,6 +384,19 @@ def extract_net_quantity(text: str) -> Dict[str, Any]:
                     "value": f"{m.group(1)} {unit}",
                     "originalValue": m.group(0).strip(),
                     "confidence": 0.85,
+                    "uncertainCorrection": True,
+                }
+
+        # Guarded dot-matrix promo breakdown fallback ONLY in statutory package context (flagged NEEDS_REVIEW)
+        for line in non_empty_lines:
+            if nutrition_or_rate_re.search(line):
+                continue
+            ndm = noisy_dotmatrix_breakdown_re.match(line)
+            if ndm and 50.0 <= float(ndm.group(1)) <= 5000.0:
+                return {
+                    "value": f"{ndm.group(1)} g",
+                    "originalValue": line,
+                    "confidence": 0.70,
                     "uncertainCorrection": True,
                 }
 
@@ -379,6 +469,11 @@ def extract_manufacturer(text: str) -> Dict[str, Any]:
     )
 
     lines = [ln.strip() for ln in text.split("\n") if ln.strip()]
+    address_hint_re = re.compile(
+        r"\b(?:\d{6}|mumbai|maharashtra|delhi|indore|haldia|bengal|pradesh|chambers|road|point|marg|floor|sector|plot|nagar|pin)\b",
+        re.IGNORECASE,
+    )
+    suffix_candidates = []
     for i, line in enumerate(lines):
         if stop_line_re.match(line) or non_company_re.search(line):
             continue
@@ -387,11 +482,32 @@ def extract_manufacturer(text: str) -> Dict[str, Any]:
             comp_name = cm.group(1).strip()
             if len(comp_name) >= 4 and re.search(r"[a-zA-Z]{3,}", comp_name):
                 full_val = re.sub(r"^[:\-,\s]+", "", line).strip()
-                if full_val == comp_name and i + 1 < len(lines):
-                    nxt = lines[i + 1]
-                    if not stop_line_re.match(nxt) and not non_company_re.search(nxt) and not re.search(r"mrp|net\s*qty", nxt, re.IGNORECASE):
-                        full_val = f"{comp_name}, {nxt}"
-                return {"value": full_val, "originalValue": full_val, "confidence": 0.88}
+                norm_full = re.sub(r"[,.;\s]+$", "", full_val)
+                norm_comp = re.sub(r"[,.;\s]+$", "", comp_name)
+                parts = [full_val.rstrip(",")]
+                if norm_full == norm_comp or address_hint_re.search(full_val) or "," in full_val:
+                    for j in range(i + 1, min(i + 4, len(lines))):
+                        nxt = lines[j]
+                        if stop_line_re.match(nxt) or non_company_re.search(nxt) or re.search(r"mrp|net\s*qty|for\s+ident|www\.|@", nxt, re.IGNORECASE):
+                            continue
+                        if "[" in nxt or len(re.findall(r"[a-zA-Z]{3,}", nxt)) < 1 or (j == i + 1 and not address_hint_re.search(nxt) and re.search(r"^\W*\w{1,4}\s+\d+$", nxt)):
+                            continue
+                        if j == i + 1 or address_hint_re.search(nxt):
+                            parts.append(nxt)
+                            if len(parts) >= 3:
+                                break
+                        else:
+                            break
+                joined_val = ", ".join(p.strip() for p in parts if p.strip())
+                has_pin = 1 if re.search(r"\b\d{6}\b", joined_val) else 0
+                has_addr = 1 if address_hint_re.search(joined_val) else 0
+                sc = has_pin * 40 + has_addr * 20 + min(len(joined_val), 100)
+                suffix_candidates.append({"value": joined_val, "originalValue": joined_val, "confidence": 0.88, "score": sc})
+
+    if suffix_candidates:
+        suffix_candidates.sort(key=lambda c: c["score"], reverse=True)
+        best_s = suffix_candidates[0]
+        return {"value": best_s["value"], "originalValue": best_s["originalValue"], "confidence": best_s["confidence"]}
 
     return {"value": None, "originalValue": None, "confidence": 0.0}
 
@@ -422,18 +538,70 @@ def extract_dates(text: str) -> Dict[str, Dict[str, Any]]:
 
     mfg_m = mfg_re.search(text)
     exp_m = exp_re.search(text)
-    return {
-        "manufactureDate": (
-            {"value": norm_date(mfg_m.group(1)), "originalValue": mfg_m.group(0).strip(), "confidence": 0.90}
-            if mfg_m
-            else {"value": None, "originalValue": None, "confidence": 0.0}
-        ),
-        "expiryDate": (
-            {"value": norm_date(exp_m.group(1)), "originalValue": exp_m.group(0).strip(), "confidence": 0.90}
-            if exp_m
-            else {"value": None, "originalValue": None, "confidence": 0.0}
-        ),
-    }
+    mfg_res = (
+        {"value": norm_date(mfg_m.group(1)), "originalValue": mfg_m.group(0).strip(), "confidence": 0.90}
+        if mfg_m
+        else {"value": None, "originalValue": None, "confidence": 0.0}
+    )
+    exp_res = (
+        {"value": norm_date(exp_m.group(1)), "originalValue": exp_m.group(0).strip(), "confidence": 0.90}
+        if exp_m
+        else {"value": None, "originalValue": None, "confidence": 0.0}
+    )
+
+    if not mfg_res["value"] or not exp_res["value"]:
+        has_mfg_anchor = bool(re.search(r"(?:(?:pkg|mfg|mfd|packed|pkd)\s*\.?\s*date|date\s*:)", text, re.IGNORECASE))
+        has_exp_anchor = bool(re.search(r"(?:use\s*by|best\s*before|exp(?:iry)?\s*\.?\s*date|by\s*date)", text, re.IGNORECASE))
+        if has_mfg_anchor and has_exp_anchor:
+            delimited_dates = []
+            compact_dates = []
+            seen_keys = set()
+            for raw_ln in text.split("\n"):
+                ln = raw_ln.strip()
+                if not ln or re.search(r"fssai|lic|1800|@|www\.|rs\.?|₹|\bmrp\b", ln, re.IGNORECASE):
+                    continue
+                dm = re.search(r"\b(\d{2})[\/.\-](\d{2})[\/.\-](\d{2,4})\b", ln)
+                uncertain_fmt = False
+                if not dm and len(ln) <= 18:
+                    dm = re.match(r"^\s*(\d{2})[\/.\-]?(\d{2})[\/.\-]?(\d{2})\s*\.?\s*$", ln)
+                    uncertain_fmt = bool(dm)
+                if not dm:
+                    continue
+                dd, mm, yy_raw = int(dm.group(1)), int(dm.group(2)), dm.group(3)
+                yy_full = int(yy_raw) if len(yy_raw) == 4 else (2000 + int(yy_raw))
+                if not (1 <= dd <= 31 and 1 <= mm <= 12 and 2020 <= yy_full <= 2039):
+                    continue
+                key = (yy_full, mm, dd)
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    fmt = f"{dd:02d}/{mm:02d}/{yy_raw}" if uncertain_fmt else dm.group(0).strip()
+                    item = (key, fmt, ln, uncertain_fmt)
+                    if uncertain_fmt:
+                        compact_dates.append(item)
+                    else:
+                        delimited_dates.append(item)
+
+            col_dates = delimited_dates if len(delimited_dates) >= 2 else (delimited_dates + compact_dates)
+            if len(col_dates) >= 2:
+                col_dates.sort(key=lambda item: item[0])
+                earliest = col_dates[0]
+                latest = col_dates[-1]
+                if not mfg_res["value"] and earliest[0] < latest[0]:
+                    mfg_res = {
+                        "value": earliest[1],
+                        "originalValue": earliest[2],
+                        "confidence": 0.72 if earliest[3] else 0.80,
+                        "uncertainCorrection": earliest[3],
+                    }
+                if not exp_res["value"] and earliest[0] < latest[0]:
+                    exp_res = {
+                        "value": latest[1],
+                        "originalValue": latest[2],
+                        "confidence": 0.72 if latest[3] else 0.80,
+                        "uncertainCorrection": latest[3],
+                    }
+
+    return {"manufactureDate": mfg_res, "expiryDate": exp_res}
 
 
 def extract_consumer_care(text: str) -> Dict[str, Any]:
@@ -662,7 +830,8 @@ def extract_product_name_and_brand(text: str) -> Dict[str, Dict[str, Any]]:
             if not re.match(r"^[a-zA-Z]{2,}[®™©.,-]*$", w)
             and not re.match(r"^\d+(?:g|kg|ml|l)$", w, re.IGNORECASE)
         )
-        score = 50 - min(idx * 4, 24) - stray * 12
+        clipped_count = sum(1 for w in words if has_suspicious_clipped_onset(w))
+        score = 50 - min(idx * 4, 24) - stray * 12 - clipped_count * 30
         if 2 <= len(words) <= 6:
             score += 20
         elif len(words) == 1:
@@ -670,7 +839,7 @@ def extract_product_name_and_brand(text: str) -> Dict[str, Dict[str, Any]]:
         if has_comm:
             score += 22
 
-        conf = 0.60 if (stray >= 2 or (len(words) == 1 and not has_comm)) else 0.80
+        conf = 0.55 if (clipped_count > 0 or stray >= 2 or (len(words) == 1 and not has_comm)) else 0.80
         candidates.append({"name": cleaned, "score": score, "confidence": conf})
 
     if candidates:

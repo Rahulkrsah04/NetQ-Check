@@ -14,7 +14,7 @@ import cv2
 import numpy as np
 
 MAX_FILE_BYTES = 10 * 1024 * 1024  # 10 MB
-MIN_LONGEST_DIM = 1000
+MIN_LONGEST_DIM = 1350
 UPSCALE_TARGET_DIM = 1800
 MAX_LONGEST_DIM = 1800
 
@@ -30,6 +30,7 @@ class PreprocessResult:
     png_bytes: bytes
     metadata: Dict[str, Any]
     gray_image: np.ndarray | None = None
+    raw_gray_image: np.ndarray | None = None
 
 
 def validate_and_decode(image_bytes: bytes, filename: str = "") -> np.ndarray:
@@ -64,8 +65,8 @@ def validate_and_decode(image_bytes: bytes, filename: str = "") -> np.ndarray:
 def compute_target_dimensions(width: int, height: int) -> Tuple[int, int, bool, str]:
     """
     Preserve aspect ratio and resize only when required:
-    - Upscale small images (< 1000px longest side) toward 1800px.
-    - Downscale oversized images (> 2400px longest side) to 2400px.
+    - Upscale small images (< 1350px longest side) toward 1800px (capped at 2x).
+    - Downscale oversized images (> 1800px longest side) to 1800px.
     - Leave well-sized images untouched.
     """
     longest = max(width, height)
@@ -189,4 +190,4 @@ def preprocess_label_image(
         },
     }
 
-    return PreprocessResult(png_bytes=png_bytes, metadata=metadata, gray_image=output)
+    return PreprocessResult(png_bytes=png_bytes, metadata=metadata, gray_image=output, raw_gray_image=gray)

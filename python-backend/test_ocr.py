@@ -232,6 +232,44 @@ class TestPythonOcrEngine(unittest.TestCase):
             self.assertIn("ocrExecTotalMs", timings)
             self.assertIn("totalExtractMs", timings)
 
+    def test_low_res_mobile_upscale_and_roi_recovery_helpers(self):
+        from image_processor import compute_target_dimensions
+        from ocr.roi_recovery import merge_dense_psm6_lines, needs_dot_matrix_recovery
+
+        w, h, resized, mode = compute_target_dimensions(768, 1024)
+        self.assertTrue(resized)
+        self.assertEqual(mode, "upscale_cubic")
+        self.assertEqual((w, h), (1350, 1800))
+
+        # Already crisp >=1350px image stays untouched
+        w2, h2, resized2, mode2 = compute_target_dimensions(1152, 1536)
+        self.assertFalse(resized2)
+        self.assertEqual((w2, h2, mode2), (1152, 1536, "none"))
+
+        merged = merge_dense_psm6_lines(
+            [{"text": "wec", "confidence": 0.3, "bbox": {"x": 40, "y": 48, "width": 5, "height": 2}}],
+            [{"text": "18001804109 wecare@patanjalifoods.co.in", "confidence": 0.85, "bbox": {"x": 30, "y": 48, "width": 40, "height": 2}}],
+        )
+        self.assertTrue(any("wecare@patanjalifoods.co.in" in ln["text"] for ln in merged))
+
+        # Sparse anchor labels with missing numeric values trigger ROI recovery; complete inline labels skip
+        self.assertTrue(
+            needs_dot_matrix_recovery(
+                [
+                    {"text": "Net Qty:", "bbox": {"x": 15, "y": 68, "width": 10, "height": 2}},
+                    {"text": "MRP; USP:", "bbox": {"x": 15, "y": 80, "width": 12, "height": 2}},
+                ]
+            )
+        )
+        self.assertFalse(
+            needs_dot_matrix_recovery(
+                [
+                    {"text": "Net Qty: 200 g", "bbox": {"x": 10, "y": 20, "width": 30, "height": 3}},
+                    {"text": "MRP: Rs. 55.00 Mfg 08/08/26 Exp 08/08/27", "bbox": {"x": 10, "y": 30, "width": 50, "height": 3}},
+                ]
+            )
+        )
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
