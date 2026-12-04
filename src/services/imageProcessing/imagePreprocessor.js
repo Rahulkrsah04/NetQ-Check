@@ -377,6 +377,10 @@ export async function preprocessImage(originalImage, options = {}) {
 
     const origWidth = img.naturalWidth || img.width;
     const origHeight = img.naturalHeight || img.height;
+    const dimCheck = validateOcrInputDimensions(origWidth, origHeight);
+    if (!dimCheck.valid) {
+      throw new Error(dimCheck.reason);
+    }
     const { width, height, scale, isScaled } = calculateScaledDimensions(origWidth, origHeight, defaultOptions.maxDimension);
 
     // Create offscreen canvas
@@ -476,6 +480,20 @@ export async function preprocessImage(originalImage, options = {}) {
  * @param {number} [maxLongest=2400]
  * @returns {{ width: number, height: number, scale: number, isScaled: boolean }}
  */
+export function validateOcrInputDimensions(width, height, minDim = 8) {
+  const w = Number(width) || 0;
+  const h = Number(height) || 0;
+  if (w < minDim || h < minDim) {
+    return {
+      valid: false,
+      width: w,
+      height: h,
+      reason: `Dimensions (${w}x${h}) are below minimum OCR threshold (${minDim}x${minDim}).`,
+    };
+  }
+  return { valid: true, width: w, height: h, reason: null };
+}
+
 export function calculateOcrDimensions(origWidth, origHeight, minLongest = 2048, maxLongest = 2500) {
   if (!origWidth || !origHeight || origWidth <= 0 || origHeight <= 0) {
     return { width: 2048, height: 1536, scale: 1, isScaled: false };
@@ -686,6 +704,10 @@ function drawRotatedAndScaledToCanvas(img, rotationDegrees = 0, minDimension = 2
   const norm = ((rotationDegrees % 360) + 360) % 360;
   const origW = img.naturalWidth || img.width;
   const origH = img.naturalHeight || img.height;
+  const dimCheck = validateOcrInputDimensions(origW, origH);
+  if (!dimCheck.valid) {
+    throw new Error(dimCheck.reason);
+  }
   const rotW = (norm === 90 || norm === 270) ? origH : origW;
   const rotH = (norm === 90 || norm === 270) ? origW : origH;
 

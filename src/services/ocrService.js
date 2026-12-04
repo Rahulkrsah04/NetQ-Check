@@ -5,7 +5,7 @@
 // ============================================================
 
 import { parseRealImageDeclarations } from './ocr/realOcrParser.js';
-import { createOcrVariantSession } from './imageProcessing/imagePreprocessor.js';
+import { createOcrVariantSession, validateOcrInputDimensions } from './imageProcessing/imagePreprocessor.js';
 
 let sharedTesseractWorker = null;
 let workerInitPromise = null;
@@ -90,6 +90,12 @@ export async function getSharedOcrWorker() {
     } else {
       const { createWorker } = await import('tesseract.js');
       worker = await createWorker('eng', 1, { logger: () => {} });
+      if (typeof worker?.setParameters === 'function') {
+        await worker.setParameters({
+          tessedit_pageseg_mode: '11',
+          user_defined_dpi: '70',
+        });
+      }
     }
 
     // If resetSharedOcrWorker() ran while initialization was pending, terminate stale worker
@@ -156,7 +162,7 @@ export function scoreOcrReadability(text = '', confidence = 0) {
   );
   const kwMatches =
     text.match(
-      /\b(?:mrp|net|qty|quantity|weight|mfg|mfd|mkt|packed|packaging|use\s*by|best\s*before|expiry|consumer|care|toll|email|india|salt|oil|rice|atta|ingredients|nutrition|fssai|limited|ltd|pvt|edible|iodised|evaporated|tata|product|serving|calories|protein|incl|taxes)\b/gi
+      /\b(?:mrp|net|qty|quantity|weight|mfg|mfd|mkt|packed|packaging|use\s*by|best\s*before|expiry|consumer|care|toll|email|india|salt|oil|rice|atta|ingredients|nutrition|fssai|limited|ltd|pvt|edible|iodised|evaporated|tata|patanjali|nutrela|soya|chunks|granules|jeera|turmeric|haldi|product|serving|calories|protein|incl|taxes)\b/gi
     ) || [];
 
   const score = validWords.length * 3 + kwMatches.length * 8 + (Number(confidence) || 0) * 0.25;
@@ -616,8 +622,55 @@ class RealImageOCRService {
             throwIfAborted(signal);
 
             if (primaryVariants.isGenerated && primaryVariants.variants.sharpenedColor) {
+              const dimCheck = validateOcrInputDimensions(
+                primaryVariants.dimensions?.width,
+                primaryVariants.dimensions?.height
+              );
+              if (!dimCheck.valid) {
+                console.warn('OCR_SKIPPED_INVALID_DIMENSIONS', {
+                  imageId: baseMeta.imageId,
+                  imageType: baseMeta.imageType,
+                  origDims: primaryVariants.originalDimensions || null,
+                  procDims: primaryVariants.dimensions || null,
+                  crop: null,
+                  ocrInputDims: primaryVariants.dimensions || null,
+                  engine: 'tesseract.js_wasm',
+                  executionMode: 'browser_js',
+                  reason: dimCheck.reason,
+                });
+                imageDimensions = primaryVariants.dimensions || imageDimensions;
+                variantResult = {
+                  success: true,
+                  rawText: '',
+                  extractedData: parseRealImageDeclarations('', {
+                    ...baseMeta,
+                    dimensions: imageDimensions,
+                    lines: [],
+                  }),
+                  rawOCRData: {
+                    text: '',
+                    lines: [],
+                    dimensions: imageDimensions,
+                  },
+                  appliedRotation: 0,
+                  skippedInvalidDimensions: true,
+                  skipReason: dimCheck.reason,
+                  provider: 'real_ocr',
+                  isDemoData: false,
+                };
+              } else {
               let bestAngle = 0;
               let passesExecuted = 0;
+              console.debug?.('OCR_INPUT_DIMENSIONS', {
+                imageId: baseMeta.imageId,
+                imageType: baseMeta.imageType,
+                origDims: primaryVariants.originalDimensions || primaryVariants.dimensions,
+                procDims: primaryVariants.dimensions,
+                crop: null,
+                ocrInputDims: primaryVariants.dimensions,
+                engine: 'tesseract.js_wasm',
+                executionMode: 'browser_js',
+              });
               metaOverrides?.onStage?.('ocr_extraction');
               metaOverrides?.onStageUpdate?.('ocr_active');
               let bestPrimary = await recognizeTarget(workerProvider, primaryVariants.variants.sharpenedColor, signal);
@@ -642,6 +695,11 @@ class RealImageOCRService {
                   });
                   throwIfAborted(signal);
                   if (!rotVariants.isGenerated || !rotVariants.variants.sharpenedColor) continue;
+                  const rotDimCheck = validateOcrInputDimensions(
+                    rotVariants.dimensions?.width,
+                    rotVariants.dimensions?.height
+                  );
+                  if (!rotDimCheck.valid) continue;
 
                   const rotRes = await recognizeTarget(workerProvider, rotVariants.variants.sharpenedColor, signal);
                   passesExecuted++;
@@ -650,7 +708,7 @@ class RealImageOCRService {
                   if (
                     rotReadability.score > bestReadability.score * 1.15 &&
                     (rotReadability.wordCount >= bestReadability.wordCount + 1 ||
-                      rotReadability.keywordCount >= bestReadability.keywordCount + 2)
+                      rotReadability.keywordCount >= bestReadability.keywordCount + 1)
                   ) {
                     bestAngle = deg;
                     bestPrimary = rotRes;
@@ -811,6 +869,7 @@ class RealImageOCRService {
                 provider: 'real_ocr',
                 isDemoData: false,
               };
+              }
             }
           } finally {
             variantSession.dispose();
@@ -838,7 +897,23 @@ class RealImageOCRService {
             } catch (_) {}
           }
           throwIfAborted(signal);
-          const singleRes = await recognizeTarget(workerProvider, imageUrl, signal);
+          const singleDimValid =
+            typeof Image === 'undefined' ||
+            imageDimensions.width === 0 && imageDimensions.height === 0 ||
+            validateOcrInputDimensions(imageDimensions.width, imageDimensions.height).valid;
+          const singleRes = singleDimValid ? await recognizeTarget(workerProvider, imageUrl, signal) : null;
+          if (!singleDimValid) {
+            console.warn('OCR_SKIPPED_INVALID_DIMENSIONS', {
+              imageId: baseMeta.imageId,
+              imageType: baseMeta.imageType,
+              origDims: imageDimensions,
+              procDims: imageDimensions,
+              crop: null,
+              ocrInputDims: imageDimensions,
+              engine: 'tesseract.js_wasm',
+              executionMode: 'browser_js_fallback',
+            });
+          }
           if (typeof imageFile !== 'string' && imageUrl.startsWith('blob:')) {
             URL.revokeObjectURL(imageUrl);
           }

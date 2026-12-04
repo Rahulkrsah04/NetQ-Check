@@ -1,6 +1,7 @@
-import { createContext, useContext, useState, useEffect } from 'react';
+import { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import {
-  getCurrentUser,
+  AUTH_INVALIDATED_EVENT,
+  clearClientSession,
   fetchServerSession,
   loginUser,
   loginWithDemoRole,
@@ -21,33 +22,49 @@ const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
-  const [demoAuthEnabled, setDemoAuthEnabled] = useState(true);
+  const [demoAuthEnabled, setDemoAuthEnabled] = useState(false);
+  const [backendReachable, setBackendReachable] = useState(true);
+  const [authNotice, setAuthNotice] = useState(null);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    let active = true;
-    (async () => {
-      try {
-        const session = await fetchServerSession();
-        if (!active) return;
-        setDemoAuthEnabled(Boolean(session?.demoAuthEnabled));
-        if (session?.authenticated && session.user) {
-          setUser(session.user);
-        } else {
-          setUser(null);
-        }
-      } finally {
-        if (active) setLoading(false);
+  const refreshSession = useCallback(async () => {
+    try {
+      const session = await fetchServerSession();
+      setDemoAuthEnabled(Boolean(session?.demoAuthEnabled));
+      setBackendReachable(session?.backendReachable !== false);
+      if (session?.authenticated && session.user) {
+        setUser(session.user);
+        setAuthNotice(null);
+      } else {
+        setUser(null);
       }
-    })();
-    return () => {
-      active = false;
+      return session;
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshSession();
+  }, [refreshSession]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined;
+    const handleInvalidated = (event) => {
+      const detail = event?.detail || {};
+      clearClientSession();
+      setUser(null);
+      setAuthNotice(detail.message || 'Your session has expired or requires sign-in. Please sign in again.');
     };
+    window.addEventListener(AUTH_INVALIDATED_EVENT, handleInvalidated);
+    return () => window.removeEventListener(AUTH_INVALIDATED_EVENT, handleInvalidated);
   }, []);
 
   const login = async (email, password, remember = true, roleOverride = null) => {
     const authenticated = await loginUser(email, password, remember, roleOverride);
     setUser(authenticated);
+    setBackendReachable(true);
+    setAuthNotice(null);
     recordAuditLog('LOGIN', 'USER', authenticated.uid, { email: authenticated.email, role: authenticated.role }, authenticated);
     return authenticated;
   };
@@ -55,6 +72,8 @@ export function AuthProvider({ children }) {
   const loginDemo = async (role = ROLES.INSPECTOR, remember = true) => {
     const authenticated = await loginWithDemoRole(role, remember);
     setUser(authenticated);
+    setBackendReachable(true);
+    setAuthNotice(null);
     recordAuditLog('LOGIN', 'USER', authenticated.uid, { email: authenticated.email, role: authenticated.role, mode: 'demo' }, authenticated);
     return authenticated;
   };
@@ -62,6 +81,8 @@ export function AuthProvider({ children }) {
   const register = async (email, password, name) => {
     const newUser = await registerInspectorUser(email, password, name, true);
     setUser(newUser);
+    setBackendReachable(true);
+    setAuthNotice(null);
     recordAuditLog('REGISTER', 'USER', newUser.uid, { email: newUser.email, role: newUser.role }, newUser);
     return newUser;
   };
@@ -91,6 +112,7 @@ export function AuthProvider({ children }) {
       recordAuditLog('LOGOUT', 'USER', user.uid, { email: user.email }, user);
     }
     logoutUser();
+    setAuthNotice(null);
     setUser(null);
   };
 
@@ -102,6 +124,10 @@ export function AuthProvider({ children }) {
         user,
         loading,
         demoAuthEnabled,
+        backendReachable,
+        authNotice,
+        clearAuthNotice: () => setAuthNotice(null),
+        refreshSession,
         login,
         loginDemo,
         register,

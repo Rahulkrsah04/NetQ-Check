@@ -140,6 +140,76 @@ class SecurityAuthTests(unittest.TestCase):
         self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
         self.assertEqual(resp.headers.get("X-Frame-Options"), "DENY")
 
+    def test_06_persistent_secret_and_expired_token_classification(self) -> None:
+        import auth_service
+
+        prev_secret = os.environ.pop("NETQ_AUTH_SECRET", None)
+        try:
+            first_secret = auth_service.get_auth_secret()
+            self.assertGreaterEqual(len(first_secret), 16)
+
+            # Simulate worker/process restart clearing in-memory cache while preserving data volume
+            with auth_service._SECRET_LOCK:
+                auth_service._PERSISTED_SECRET_CACHE.clear()
+            second_secret = auth_service.get_auth_secret()
+            self.assertEqual(first_secret, second_secret, "Persisted fallback key must survive restarts")
+
+            # Valid token issued before restart remains accepted after cache reload
+            user_claims = {
+                "uid": "USR-TEST-PERSIST",
+                "email": "persist.inspector@example.com",
+                "displayName": "Persist Test",
+                "role": "INSPECTOR",
+            }
+            token = auth_service.issue_session_token(user_claims, ttl_seconds=60)
+            with auth_service._SECRET_LOCK:
+                auth_service._PERSISTED_SECRET_CACHE.clear()
+            resp_ok = self.client.get("/api/inspections", headers={"Authorization": f"Bearer {token}"})
+            self.assertEqual(resp_ok.status_code, 200)
+
+            # Expired token must return 401 with SESSION_EXPIRED code
+            expired_token = auth_service.issue_session_token(user_claims, ttl_seconds=-10)
+            resp_exp = self.client.get("/api/inspections", headers={"Authorization": f"Bearer {expired_token}"})
+            self.assertEqual(resp_exp.status_code, 401)
+            self.assertEqual(resp_exp.get_json()["code"], "SESSION_EXPIRED")
+
+            # Tampered/invalid token must return 401 UNAUTHORIZED
+            resp_bad = self.client.get("/api/inspections", headers={"Authorization": f"Bearer {token}tampered"})
+            self.assertEqual(resp_bad.status_code, 401)
+            self.assertEqual(resp_bad.get_json()["code"], "UNAUTHORIZED")
+        finally:
+            if prev_secret is not None:
+                os.environ["NETQ_AUTH_SECRET"] = prev_secret
+
+    def test_07_all_authorized_roles_access_inspections_with_cookie_and_rbac(self) -> None:
+        prev_demo = os.environ.get("NETQ_ENABLE_DEMO_AUTH")
+        try:
+            os.environ["NETQ_ENABLE_DEMO_AUTH"] = "true"
+            for role in ("INSPECTOR", "SUPERVISOR", "ADMIN"):
+                client = flask_app_module.app.test_client()
+                login_resp = client.post("/api/auth/demo-login", json={"role": role})
+                self.assertEqual(login_resp.status_code, 200)
+
+                # Verify session via cookie on /api/auth/me and /api/inspections
+                me_resp = client.get("/api/auth/me")
+                self.assertEqual(me_resp.status_code, 200)
+                self.assertTrue(me_resp.get_json()["authenticated"])
+                self.assertEqual(me_resp.get_json()["user"]["role"], role)
+
+                hist_resp = client.get("/api/inspections")
+                self.assertEqual(hist_resp.status_code, 200)
+                self.assertIn("inspections", hist_resp.get_json())
+
+                # Verify migration/audit RBAC matches role hierarchy
+                audit_resp = client.get("/api/audit-logs")
+                expected_audit = 403 if role == "INSPECTOR" else 200
+                self.assertEqual(audit_resp.status_code, expected_audit)
+        finally:
+            if prev_demo is None:
+                os.environ.pop("NETQ_ENABLE_DEMO_AUTH", None)
+            else:
+                os.environ["NETQ_ENABLE_DEMO_AUTH"] = prev_demo
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

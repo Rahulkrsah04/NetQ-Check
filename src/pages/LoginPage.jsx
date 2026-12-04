@@ -18,7 +18,16 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  const { login, loginDemo, register, demoAuthEnabled } = useAuth();
+  const {
+    login,
+    loginDemo,
+    register,
+    demoAuthEnabled,
+    backendReachable,
+    authNotice,
+    clearAuthNotice,
+    refreshSession,
+  } = useAuth();
   const navigate = useNavigate();
 
   const activeDemoUser = DEMO_USERS.find(u => u.role === selectedRole) || DEMO_USERS[0];
@@ -153,10 +162,23 @@ export default function LoginPage() {
           </div>
         )}
 
-        {error && (
-          <div className="flex items-center gap-2 p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/60 rounded-lg text-sm text-red-700 dark:text-red-300 mb-4">
-            <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 flex-shrink-0" />
-            <span>{error}</span>
+        {(error || authNotice) && (
+          <div className="flex items-start gap-2 p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/60 rounded-lg text-sm text-red-700 dark:text-red-300 mb-4">
+            <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 flex-shrink-0 mt-0.5" />
+            <span>{error || authNotice}</span>
+          </div>
+        )}
+
+        {!backendReachable && (
+          <div className="flex items-center justify-between gap-2 p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-lg text-xs text-amber-800 dark:text-amber-200 mb-4">
+            <span>Backend server did not respond yet (it may be waking up).</span>
+            <button
+              type="button"
+              onClick={() => { clearAuthNotice?.(); refreshSession?.(); }}
+              className="font-semibold underline whitespace-nowrap"
+            >
+              Retry
+            </button>
           </div>
         )}
 

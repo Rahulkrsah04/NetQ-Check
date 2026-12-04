@@ -4,17 +4,18 @@
 // OCR preprocessing while preserving the original uploaded image.
 // ============================================================
 
-import { buildAuthedFetchOptions, resolveBackendBaseUrl } from '../auth/sessionToken.js';
+import { buildAuthedFetchOptions, notifyAuthInvalidated, resolveBackendBaseUrl } from '../auth/sessionToken.js';
 
 export const DEFAULT_PYTHON_BACKEND_URL = resolveBackendBaseUrl(
   typeof import.meta !== 'undefined' ? import.meta.env?.VITE_PYTHON_PREPROCESS_URL : ''
 );
 
 export class PythonBackendError extends Error {
-  constructor(message, code = 'PYTHON_BACKEND_UNAVAILABLE') {
+  constructor(message, code = 'PYTHON_BACKEND_UNAVAILABLE', status = 0) {
     super(message);
     this.name = 'PythonBackendError';
     this.code = code;
+    this.status = status;
   }
 }
 
@@ -23,7 +24,7 @@ export class PythonBackendError extends Error {
  */
 export async function checkPythonBackendHealth({ baseUrl = DEFAULT_PYTHON_BACKEND_URL, signal } = {}) {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 3000);
+  const timeoutId = setTimeout(() => controller.abort(), 15000);
 
   const onParentAbort = () => controller.abort();
   if (signal) {
@@ -56,7 +57,7 @@ export async function checkPythonBackendHealth({ baseUrl = DEFAULT_PYTHON_BACKEN
       throw err;
     }
     throw new PythonBackendError(
-      `Python + OpenCV backend is unavailable at ${baseUrl}. Start python-backend/app.py or switch to Browser Canvas (JS) mode.`,
+      `Python + OpenCV backend is unavailable${baseUrl ? ` at ${baseUrl}` : ''}. Please wait a moment and retry.`,
       'PYTHON_BACKEND_UNAVAILABLE'
     );
   } finally {
@@ -100,20 +101,23 @@ export async function preprocessWithPythonBackend(
       throw abortErr;
     }
     throw new PythonBackendError(
-      `Python + OpenCV backend is unavailable at ${baseUrl}. Start python-backend/app.py or switch to Browser Canvas (JS) mode.`,
+      `Python + OpenCV backend is unavailable${baseUrl ? ` at ${baseUrl}` : ''}. Please wait a moment and retry.`,
       'PYTHON_BACKEND_UNAVAILABLE'
     );
   }
 
   if (!response.ok) {
     let detail = `HTTP ${response.status}`;
-    let code = 'PREPROCESS_FAILED';
+    let code = response.status === 401 ? 'UNAUTHORIZED' : response.status === 403 ? 'FORBIDDEN' : 'PREPROCESS_FAILED';
     try {
       const payload = await response.json();
       if (payload?.error) detail = payload.error;
       if (payload?.code) code = payload.code;
     } catch (_) {}
-    throw new PythonBackendError(`OpenCV preprocessing failed: ${detail}`, code);
+    if (response.status === 401) {
+      notifyAuthInvalidated({ status: 401, code, message: detail });
+    }
+    throw new PythonBackendError(`OpenCV preprocessing failed: ${detail}`, code, response.status);
   }
 
   const blob = await response.blob();

@@ -37,6 +37,8 @@ python-backend/uploads/
 .env
 .env.*
 !.env.example
+.netq_auth_secret
+**/.netq_auth_secret
 
 # Local nested backup/scratch workspaces
 NetQ/

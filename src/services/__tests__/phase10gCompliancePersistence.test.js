@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import {
   PythonBackendError,
+  classifyBackendError,
   evaluateComplianceWithPython,
   persistInspectionToSQLite,
   fetchInspectionsFromSQLite,
@@ -13,6 +14,8 @@ import {
   migrateLegacyScansToSQLite,
   resolveBackendImageUrl,
 } from '../compliance/pythonComplianceService.js';
+import { getSessionToken, setSessionToken } from '../auth/sessionToken.js';
+import { fetchServerSession, getCurrentUser } from '../auth/authService.js';
 
 let passed = 0;
 async function test(name, fn) {
@@ -184,4 +187,88 @@ await test('migrateLegacyScansToSQLite posts migration payload and returns summa
   assert.equal(res.migratedScans, 1);
 });
 
-console.log(`\nPhase 10G Tests Complete: ${passed}/5 passed.`);
+await test('classifyBackendError separates 401 auth, 403 forbidden, 5xx server, and 0 network errors', async () => {
+  const err401 = new PythonBackendError('Your session has expired.', { status: 401, code: 'SESSION_EXPIRED' });
+  const c401 = classifyBackendError(err401);
+  assert.equal(c401.kind, 'auth');
+  assert.equal(c401.title, 'Session Expired');
+
+  const err403 = new PythonBackendError('Forbidden', { status: 403, code: 'FORBIDDEN' });
+  const c403 = classifyBackendError(err403);
+  assert.equal(c403.kind, 'forbidden');
+
+  const err503 = new PythonBackendError('Database down', { status: 503, code: 'DATABASE_UNAVAILABLE' });
+  const c503 = classifyBackendError(err503);
+  assert.equal(c503.kind, 'server');
+
+  const errNet = new PythonBackendError('Unreachable', { status: 0, code: 'NETWORK_ERROR' });
+  const cNet = classifyBackendError(errNet);
+  assert.equal(cNet.kind, 'network');
+
+  // 401 from fetchInspectionsFromSQLite clears token and throws PythonBackendError with status 401
+  await assert.rejects(
+    () =>
+      fetchInspectionsFromSQLite(
+        {},
+        {
+          baseUrl: 'http://127.0.0.1:5001',
+          fetchImpl: async () => ({
+            ok: false,
+            status: 401,
+            async json() {
+              return { success: false, code: 'UNAUTHORIZED', error: 'Authentication required. Please sign in.' };
+            },
+          }),
+        }
+      ),
+    (err) => err instanceof PythonBackendError && err.status === 401 && err.code === 'UNAUTHORIZED'
+  );
+  assert.equal(getSessionToken(), null);
+});
+
+await test('fetchServerSession never trusts stale localStorage in browser HTTP runtime when backend fails or returns 401', async () => {
+  const store = new Map();
+  const mockStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+  };
+  const prevWindow = globalThis.window;
+  const prevLocal = globalThis.localStorage;
+  const prevSession = globalThis.sessionStorage;
+
+  try {
+    globalThis.localStorage = mockStorage;
+    globalThis.sessionStorage = mockStorage;
+    globalThis.window = { location: { protocol: 'https:' }, dispatchEvent: () => {} };
+
+    mockStorage.setItem('netq_auth_user_v4', JSON.stringify({ uid: 'USR-1', role: 'INSPECTOR' }));
+    setSessionToken('stale-token-123', true);
+
+    // 1. Network error during cold start -> must return authenticated: false, backendReachable: false
+    const offlineSession = await fetchServerSession(async () => {
+      throw new Error('Failed to fetch');
+    });
+    assert.equal(offlineSession.authenticated, false);
+    assert.equal(offlineSession.user, null);
+    assert.equal(offlineSession.backendReachable, false);
+
+    // 2. Backend 401 / unauthenticated response -> must clear stale user + token
+    const unauthSession = await fetchServerSession(async () => ({
+      ok: true,
+      status: 200,
+      async json() {
+        return { authenticated: false, user: null, demoAuthEnabled: true };
+      },
+    }));
+    assert.equal(unauthSession.authenticated, false);
+    assert.equal(getCurrentUser(), null);
+    assert.equal(getSessionToken(), null);
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.localStorage = prevLocal;
+    globalThis.sessionStorage = prevSession;
+  }
+});
+
+console.log(`\nPhase 10G Tests Complete: ${passed}/7 passed.`);

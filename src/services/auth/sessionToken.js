@@ -4,7 +4,19 @@
 // ============================================================
 
 const TOKEN_STORAGE_KEY = 'netq_auth_token_v1';
+export const AUTH_INVALIDATED_EVENT = 'netq-auth-invalidated';
 let memoryToken = null;
+
+export function notifyAuthInvalidated(detail = {}) {
+  clearSessionToken();
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+    try {
+      window.dispatchEvent(new CustomEvent(AUTH_INVALIDATED_EVENT, { detail }));
+    } catch {
+      // ignore event dispatch errors in restricted environments
+    }
+  }
+}
 
 /**
  * Resolve backend base URL cleanly across all environments:

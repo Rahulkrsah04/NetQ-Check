@@ -4,8 +4,8 @@
 // ============================================================
 
 import React, { useState, useEffect, useCallback } from 'react';
-import { Link } from 'react-router-dom';
-import { Search, Filter, Eye, Download, History, PlusCircle, ArrowUpDown, Calendar, UserCheck, AlertCircle, RefreshCw, Database } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
+import { Search, Filter, Eye, Download, History, PlusCircle, ArrowUpDown, Calendar, UserCheck, AlertCircle, RefreshCw, Database, LogIn, ShieldAlert } from 'lucide-react';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import Button from '../components/ui/Button';
 import { searchScans } from '../services/repositories/scanRepository';
@@ -15,6 +15,7 @@ import { PRODUCT_CATEGORIES } from '../services/ruleEngine/productCategories';
 import { generatePDFReport } from '../services/reportService';
 import { saveReport } from '../services/repositories/reportRepository';
 import {
+  classifyBackendError,
   fetchInspectionsFromSQLite,
   fetchInspectionDetailFromSQLite,
   migrateLegacyScansToSQLite,
@@ -34,7 +35,8 @@ export default function ScanHistory() {
   const [backendError, setBackendError] = useState(null);
   const [migrating, setMigrating] = useState(false);
 
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
+  const navigate = useNavigate();
 
   const loadInspections = useCallback(async () => {
     setLoading(true);
@@ -47,7 +49,7 @@ export default function ScanHistory() {
       });
       setInspections(items);
     } catch (err) {
-      setBackendError(err?.message || 'Unable to load inspection history from SQLite backend.');
+      setBackendError(classifyBackendError(err));
     } finally {
       setLoading(false);
     }
@@ -88,7 +90,7 @@ export default function ScanHistory() {
         products: legacyProducts,
         scans: legacyScans,
         assessments: legacyAssessments,
-        actor: { userName: user?.name || 'Inspector', userRole: user?.role || 'INSPECTOR' },
+        actor: { userName: user?.displayName || user?.name || 'Officer', userRole: user?.role || 'INSPECTOR' },
       });
       toast.success(`Migrated ${res.migratedScans} scan(s) to SQLite (${res.skippedScans} skipped).`);
       await loadInspections();
@@ -154,7 +156,7 @@ export default function ScanHistory() {
           <p className="page-desc">{sortedScans.length} total inspections recorded in platform</p>
         </div>
         <div className="flex items-center gap-2">
-          {legacyScansCount > 0 && (
+          {legacyScansCount > 0 && (user?.role === 'ADMIN' || user?.role === 'SUPERVISOR') && (
             <button
               onClick={handleMigrateLegacy}
               disabled={migrating}
@@ -236,16 +238,41 @@ export default function ScanHistory() {
         ) : backendError ? (
           <div className="p-4 rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 flex items-center justify-between gap-3">
             <div className="flex items-start gap-2.5 text-xs text-red-800 dark:text-red-200">
-              <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 flex-shrink-0 mt-0.5" />
+              {backendError.kind === 'forbidden' ? (
+                <ShieldAlert className="w-4 h-4 text-red-600 dark:text-red-400 flex-shrink-0 mt-0.5" />
+              ) : (
+                <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 flex-shrink-0 mt-0.5" />
+              )}
               <div>
-                <p className="font-semibold">SQLite Backend Unavailable</p>
-                <p className="mt-0.5">{backendError}</p>
+                <p className="font-semibold">
+                  {backendError.kind === 'auth' || backendError.kind === 'forbidden'
+                    ? backendError.title
+                    : 'SQLite Backend Unavailable'}
+                </p>
+                <p className="mt-0.5">{backendError.message}</p>
               </div>
             </div>
-            <button onClick={loadInspections} className="btn btn-secondary btn-sm flex items-center gap-1 text-xs">
-              <RefreshCw className="w-3.5 h-3.5" />
-              Retry
-            </button>
+            {backendError.kind === 'auth' ? (
+              <button
+                onClick={() => {
+                  logout();
+                  navigate('/login');
+                }}
+                className="btn btn-primary btn-sm flex items-center gap-1 text-xs whitespace-nowrap"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                Sign In Again
+              </button>
+            ) : backendError.kind === 'forbidden' ? (
+              <Link to="/dashboard" className="btn btn-secondary btn-sm text-xs whitespace-nowrap">
+                Dashboard
+              </Link>
+            ) : (
+              <button onClick={loadInspections} className="btn btn-secondary btn-sm flex items-center gap-1 text-xs whitespace-nowrap">
+                <RefreshCw className="w-3.5 h-3.5" />
+                Retry
+              </button>
+            )}
           </div>
         ) : sortedScans.length === 0 ? (
           <div className="text-center py-12">

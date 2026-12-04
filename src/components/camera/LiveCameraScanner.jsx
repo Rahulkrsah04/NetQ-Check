@@ -30,9 +30,19 @@ export default function LiveCameraScanner({
   const streamRef = useRef(null);
   const isMountedRef = useRef(true);
   const requestIdRef = useRef(0);
+  const playTokenRef = useRef(0);
 
   // Stop camera tracks helper using direct stream reference to avoid stale closures
   const stopActiveStream = useCallback(() => {
+    playTokenRef.current++;
+    if (videoRef.current) {
+      try {
+        videoRef.current.pause();
+      } catch (_) {}
+      try {
+        videoRef.current.srcObject = null;
+      } catch (_) {}
+    }
     if (streamRef.current) {
       try {
         streamRef.current.getTracks().forEach(track => {
@@ -42,11 +52,6 @@ export default function LiveCameraScanner({
         });
       } catch (_) {}
       streamRef.current = null;
-    }
-    if (videoRef.current) {
-      try {
-        videoRef.current.srcObject = null;
-      } catch (_) {}
     }
     setStream(null);
   }, []);
@@ -115,11 +120,6 @@ export default function LiveCameraScanner({
       streamRef.current = mediaStream;
       setStream(mediaStream);
       setPermissionState('granted');
-
-      if (videoRef.current) {
-        videoRef.current.srcObject = mediaStream;
-        videoRef.current.play().catch(e => console.warn('Video play caught:', e));
-      }
     } catch (err) {
       // Discard error handling if component unmounted or request is stale
       if (!isMountedRef.current || currentRequestId !== requestIdRef.current) return;
@@ -148,12 +148,26 @@ export default function LiveCameraScanner({
     };
   }, []);
 
-  // When stream changes, bind to video element
+  // Attach MediaStream to <video> in a single place so play() is never interrupted by duplicate srcObject loads
   useEffect(() => {
-    if (stream && videoRef.current) {
-      videoRef.current.srcObject = stream;
-      videoRef.current.play().catch(() => {});
+    const video = videoRef.current;
+    if (!stream || !video) return undefined;
+    if (video.srcObject !== stream) {
+      video.srcObject = stream;
     }
+    const playToken = ++playTokenRef.current;
+    const playPromise = video.play?.();
+    if (playPromise && typeof playPromise.catch === 'function') {
+      playPromise.catch((err) => {
+        if (err?.name === 'AbortError' || !isMountedRef.current || playToken !== playTokenRef.current) {
+          return;
+        }
+        console.error('Video playback error:', err);
+      });
+    }
+    return () => {
+      playTokenRef.current++;
+    };
   }, [stream]);
 
   // Switch between front & back camera
@@ -168,8 +182,11 @@ export default function LiveCameraScanner({
     if (!videoRef.current) return;
     const video = videoRef.current;
 
-    const width = video.videoWidth || 1280;
-    const height = video.videoHeight || 720;
+    const width = video.videoWidth;
+    const height = video.videoHeight;
+    if (!width || !height || width < 16 || height < 16) {
+      return;
+    }
 
     const canvas = canvasRef.current || document.createElement('canvas');
     canvas.width = width;

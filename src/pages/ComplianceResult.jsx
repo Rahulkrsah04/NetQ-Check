@@ -15,7 +15,7 @@ import { saveReport } from '../services/repositories/reportRepository';
 import { attachVisualEvidence, calculateEvidenceCoverage } from '../services/evidence/evidenceMapperService';
 import { resolvePersistentImageUrl } from '../services/evidence/imageLifecycleStore';
 import { clearActiveScanSession } from '../services/inspection/scanSessionService';
-import { fetchInspectionDetailFromSQLite } from '../services/compliance/pythonComplianceService';
+import { classifyBackendError, fetchInspectionDetailFromSQLite } from '../services/compliance/pythonComplianceService';
 import { useAuth } from '../contexts/AuthContext';
 import { format } from 'date-fns';
 import { useEffect, useState, useCallback } from 'react';
@@ -50,7 +50,7 @@ export default function ComplianceResult() {
   const { id } = useParams();
   const location = useLocation();
   const navigate = useNavigate();
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
   const [downloading, setDownloading] = useState(false);
   const [isEvidenceModalOpen, setIsEvidenceModalOpen] = useState(false);
   const [selectedEvidenceIndex, setSelectedEvidenceIndex] = useState(0);
@@ -80,7 +80,7 @@ export default function ComplianceResult() {
       if (err?.status === 404) {
         setSqliteData(null);
       } else {
-        setSqliteError(err?.message || 'Unable to load inspection from Python SQLite backend.');
+        setSqliteError(classifyBackendError(err));
       }
     } finally {
       setSqliteLoading(false);
@@ -247,13 +247,21 @@ export default function ComplianceResult() {
         <div className="flex items-start gap-3">
           <AlertCircle className="w-5 h-5 text-red-600 dark:text-red-400 flex-shrink-0 mt-0.5" />
           <div>
-            <h2 className="text-base font-bold text-[var(--text-primary)]">Failed to Load Inspection from Backend</h2>
-            <p className="text-xs text-[var(--text-secondary)] mt-1">{sqliteError}</p>
+            <h2 className="text-base font-bold text-[var(--text-primary)]">
+              {sqliteError.kind === 'auth' || sqliteError.kind === 'forbidden'
+                ? sqliteError.title
+                : 'Failed to Load Inspection from Backend'}
+            </h2>
+            <p className="text-xs text-[var(--text-secondary)] mt-1">{sqliteError.message}</p>
           </div>
         </div>
         <div className="flex gap-2 justify-end">
           <Button variant="secondary" onClick={() => navigate('/history')}>Back to History</Button>
-          <Button variant="primary" onClick={loadFromSqlite}>Retry</Button>
+          {sqliteError.kind === 'auth' ? (
+            <Button variant="primary" onClick={() => { logout(); navigate('/login'); }}>Sign In Again</Button>
+          ) : sqliteError.kind !== 'forbidden' ? (
+            <Button variant="primary" onClick={loadFromSqlite}>Retry</Button>
+          ) : null}
         </div>
       </div>
     );

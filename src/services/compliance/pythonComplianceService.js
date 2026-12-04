@@ -11,7 +11,7 @@
  * Never silently falls back to JavaScript complianceEngine.js when the Python backend fails.
  */
 
-import { buildAuthedFetchOptions, resolveBackendBaseUrl } from '../auth/sessionToken.js';
+import { buildAuthedFetchOptions, notifyAuthInvalidated, resolveBackendBaseUrl } from '../auth/sessionToken.js';
 
 const DEFAULT_BACKEND_URL = resolveBackendBaseUrl(
   typeof import.meta !== 'undefined' && import.meta.env ? import.meta.env.VITE_PYTHON_BACKEND_URL : ''
@@ -25,6 +25,47 @@ export class PythonBackendError extends Error {
     this.code = code;
     this.details = details;
   }
+}
+
+export function classifyBackendError(err) {
+  const status = Number(err?.status || 0);
+  const code = String(err?.code || '').toUpperCase();
+  const message = err?.message || 'An unexpected backend error occurred.';
+
+  if (status === 401 || code === 'UNAUTHORIZED' || code === 'SESSION_EXPIRED') {
+    return {
+      kind: 'auth',
+      title: code === 'SESSION_EXPIRED' ? 'Session Expired' : 'Authentication Required',
+      message,
+      status: 401,
+      code: code || 'UNAUTHORIZED',
+    };
+  }
+  if (status === 403 || code === 'FORBIDDEN') {
+    return {
+      kind: 'forbidden',
+      title: 'Access Restricted',
+      message,
+      status: 403,
+      code: 'FORBIDDEN',
+    };
+  }
+  if (status >= 500 || code === 'DATABASE_UNAVAILABLE') {
+    return {
+      kind: 'server',
+      title: 'Backend Service Error',
+      message,
+      status,
+      code: code || 'SERVER_ERROR',
+    };
+  }
+  return {
+    kind: 'network',
+    title: 'Backend Service Unavailable',
+    message,
+    status,
+    code: code || 'BACKEND_UNAVAILABLE',
+  };
 }
 
 export function getPythonBackendUrl() {
@@ -61,9 +102,23 @@ async function requestJson(url, options = {}, fetchImpl = fetch) {
   const data = await parseJsonSafe(response);
   if (!response.ok) {
     const serverMessage = data?.error || data?.message || `Backend responded with HTTP ${response.status}`;
+    const errorCode =
+      data?.code ||
+      (response.status === 401
+        ? 'UNAUTHORIZED'
+        : response.status === 403
+          ? 'FORBIDDEN'
+          : response.status === 409
+            ? 'DUPLICATE_INSPECTION'
+            : 'HTTP_ERROR');
+
+    if (response.status === 401) {
+      notifyAuthInvalidated({ status: 401, code: errorCode, message: serverMessage });
+    }
+
     throw new PythonBackendError(serverMessage, {
       status: response.status,
-      code: data?.code || (response.status === 409 ? 'DUPLICATE_INSPECTION' : 'HTTP_ERROR'),
+      code: errorCode,
       details: data,
     });
   }

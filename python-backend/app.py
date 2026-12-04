@@ -105,6 +105,8 @@ ensure_seed_users(_db_manager)
 
 @app.after_request
 def _add_security_headers(response: Response) -> Response:
+    if request.path.startswith("/api/"):
+        response.headers.setdefault("Cache-Control", "no-store")
     return apply_security_headers(response)
 
 
@@ -396,6 +398,7 @@ def ocr_extract():
 
     scan_id = (request.headers.get("X-Scan-Id") or request.form.get("scanId") or "").strip()
     image_id = (request.headers.get("X-Image-Id") or request.form.get("imageId") or "").strip()
+    image_type = (request.headers.get("X-Image-Type") or request.form.get("imageType") or "").strip()
     req_started = time.perf_counter()
     uploaded = request.files["image"]
     image_bytes = uploaded.read()
@@ -408,6 +411,7 @@ def ocr_extract():
         psm=psm,
         scan_id=scan_id,
         image_id=image_id,
+        image_type=image_type,
     )
     handler_total_ms = round((time.perf_counter() - req_started) * 1000.0, 2)
     meta = payload.get("image_metadata")
@@ -689,16 +693,42 @@ def get_inspections_list():
         limit = int(request.args.get("limit", "200"))
     except ValueError:
         limit = 200
-    items = list_inspections(search=search, category=category, status=status, limit=limit)
+    try:
+        items = list_inspections(search=search, category=category, status=status, limit=limit)
+    except Exception:
+        logger.exception("Failed to list inspections from SQLite")
+        return (
+            jsonify(
+                {
+                    "success": False,
+                    "code": "DATABASE_UNAVAILABLE",
+                    "error": "Unable to retrieve inspection history from the database.",
+                }
+            ),
+            503,
+        )
     return jsonify({"success": True, "inspections": items, "count": len(items)}), 200
 
 
 @app.get("/api/inspections/<target_id>")
 @require_auth
 def get_inspection_detail(target_id: str):
-    item = get_inspection(target_id)
+    try:
+        item = get_inspection(target_id)
+    except Exception:
+        logger.exception("Failed to load inspection detail from SQLite")
+        return (
+            jsonify(
+                {
+                    "success": False,
+                    "code": "DATABASE_UNAVAILABLE",
+                    "error": "Unable to retrieve inspection details from the database.",
+                }
+            ),
+            503,
+        )
     if item is None:
-        return jsonify({"success": False, "error": f"Inspection '{target_id}' not found."}), 404
+        return jsonify({"success": False, "code": "NOT_FOUND", "error": f"Inspection '{target_id}' not found."}), 404
     return jsonify({"success": True, **item}), 200
 
 

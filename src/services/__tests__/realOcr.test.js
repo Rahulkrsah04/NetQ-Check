@@ -274,6 +274,32 @@ export async function runRealOcrTestSuite() {
   assert(parsedNoise.netQuantity.value === null, 'Does NOT hallucinate net quantity ("20 g") from empty scene noise');
   assert(parsedNoise.mrp.value === null, 'MRP remains NOT_DETECTED for scene noise');
 
+  // [18] Nutrela Soya Chunks Dot-Matrix & Boilerplate Regression Guard (Browser Canvas JS Parity)
+  console.log('\n[18] Test Case 18: Dot-Matrix Promo Qty, Multi-Line MRP with USP & Boilerplate Noise Rejection');
+  const nutrelaGarbageJs = [
+    'Comparative Chart',
+    'Protein content in dal, egg, wheat, milk',
+    'Boat Nh Milk 1 identification of packaging',
+    '5 Le',
+    '25 Le',
+    '7',
+    'Ee [124] Patanjali Foods Limited, X, AAUSERS',
+    '225 g(200g+25g)*',
+    'Pkg. Date :',
+    'Use by Date:',
+    '25/08/26',
+    '24/08/27',
+    'MRP Rs, USP :',
+    '(Incl. of all taxes)',
+    'Rs. 55.00(Rs.0.28/g)',
+  ].join('\n');
+  const parsedNutrelaJs = parseRealImageDeclarations(nutrelaGarbageJs, { imageId: 'IMG-NUT-JS', imageType: 'Back Label' });
+  assert(parsedNutrelaJs.productName.value !== 'Boat Nh Milk 1 identification of packaging', 'Rejects "Boat Nh Milk 1 identification of packaging" clipped chart boilerplate');
+  assert(parsedNutrelaJs.netQuantity.value === '225 g', 'Extracts "225 g" from "225 g(200g+25g)*" instead of false "5 L" from "5 Le"');
+  assert(parsedNutrelaJs.mrp.value === '₹55.00', 'Prioritizes Rs. 55.00 over bare single-digit "7" when (Rs.0.28/g) sits inline');
+  assert(parsedNutrelaJs.manufacturer.value === 'Patanjali Foods Limited', 'Strips leading "Ee [124]" and trailing "X, AAUSERS" noise from Manufacturer');
+  assert(parsedNutrelaJs.manufactureDate.value === '25/08/26' && parsedNutrelaJs.expiryDate.value === '24/08/27', 'Pairs columnar Pkg. Date and Use by Date chronologically');
+
   console.log('\n============================================================');
   console.log(` Test Execution Complete: ${passed} Passed, ${failed} Failed`);
   console.log('============================================================\n');

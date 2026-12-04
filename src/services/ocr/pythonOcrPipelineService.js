@@ -12,7 +12,7 @@ import {
   DEFAULT_PYTHON_BACKEND_URL,
   PythonBackendError,
 } from '../imageProcessing/pythonPreprocessService.js';
-import { buildAuthedFetchOptions } from '../auth/sessionToken.js';
+import { buildAuthedFetchOptions, notifyAuthInvalidated } from '../auth/sessionToken.js';
 
 function createAbortError(message = 'Python OCR pipeline aborted') {
   const err = new Error(message);
@@ -43,7 +43,19 @@ async function fetchJsonOrThrow(url, options, fallbackMsg, signal) {
       payload?.errors?.join('; ') ||
       payload?.error ||
       `HTTP ${response.status}`;
-    throw new PythonBackendError(detail, response.status === 503 ? 'PYTHON_OCR_UNAVAILABLE' : 'PYTHON_PIPELINE_ERROR');
+    const errCode =
+      payload?.code ||
+      (response.status === 401
+        ? 'UNAUTHORIZED'
+        : response.status === 403
+          ? 'FORBIDDEN'
+          : response.status === 503
+            ? 'PYTHON_OCR_UNAVAILABLE'
+            : 'PYTHON_PIPELINE_ERROR');
+    if (response.status === 401) {
+      notifyAuthInvalidated({ status: 401, code: errCode, message: detail });
+    }
+    throw new PythonBackendError(detail, errCode, response.status);
   }
 
   return payload;
@@ -57,7 +69,7 @@ export async function checkPythonOcrHealth({
   signal,
 } = {}) {
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 3500);
+  const timeoutId = setTimeout(() => controller.abort(), 15000);
   const onParentAbort = () => controller.abort();
   if (signal) {
     if (signal.aborted) {
@@ -101,6 +113,7 @@ export async function extractWithPythonOcr(
     psm = 11,
     scanId = '',
     imageId = '',
+    imageType = '',
     signal,
   } = {}
 ) {
@@ -115,6 +128,7 @@ export async function extractWithPythonOcr(
   formData.append('psm', String(psm));
   if (scanId) formData.append('scanId', String(scanId));
   if (imageId) formData.append('imageId', String(imageId));
+  if (imageType) formData.append('imageType', String(imageType));
 
   const payload = await fetchJsonOrThrow(
     `${baseUrl}/ocr/extract`,
@@ -290,6 +304,7 @@ export async function runPythonOcrPipeline(
         psm,
         scanId: effectiveScanId,
         imageId: img.imageId,
+        imageType: img.imageType,
         signal,
       });
       if (ocrCache && typeof ocrCache.set === 'function') {

@@ -4,8 +4,10 @@
 // ============================================================
 
 import {
+  AUTH_INVALIDATED_EVENT,
   buildAuthedFetchOptions,
   clearSessionToken,
+  notifyAuthInvalidated,
   resolveBackendBaseUrl,
   setSessionToken,
 } from './sessionToken.js';
@@ -56,9 +58,27 @@ function isBrowserHttpRuntime() {
   );
 }
 
+function clearStoredUser() {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.removeItem(AUTH_STORAGE_KEY);
+    if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(AUTH_STORAGE_KEY);
+  } catch {
+    // ignore storage access errors
+  }
+}
+
+export function clearClientSession(detail = null) {
+  clearStoredUser();
+  clearSessionToken();
+  if (detail) {
+    notifyAuthInvalidated(detail);
+  }
+}
+
+export { AUTH_INVALIDATED_EVENT };
+
 function saveSessionUser(user, rememberMe = true, token = null) {
-  localStorage.removeItem(AUTH_STORAGE_KEY);
-  sessionStorage.removeItem(AUTH_STORAGE_KEY);
+  clearStoredUser();
   if (user) {
     const storage = rememberMe ? localStorage : sessionStorage;
     storage.setItem(AUTH_STORAGE_KEY, JSON.stringify(user));
@@ -114,10 +134,11 @@ export function getCurrentUser() {
 
 /**
  * Verify current browser session with Python backend (/api/auth/me).
+ * Never trusts stale browser localStorage in HTTP runtime when server check fails.
  */
 export async function fetchServerSession(fetchImpl = fetch) {
   if (!isBrowserHttpRuntime()) {
-    return { authenticated: Boolean(getCurrentUser()), user: getCurrentUser(), demoAuthEnabled: true };
+    return { authenticated: Boolean(getCurrentUser()), user: getCurrentUser(), demoAuthEnabled: true, backendReachable: true };
   }
   const baseUrl = resolveBackendBaseUrl(
     typeof import.meta !== 'undefined' ? import.meta.env?.VITE_PYTHON_BACKEND_URL : ''
@@ -127,25 +148,48 @@ export async function fetchServerSession(fetchImpl = fetch) {
       `${baseUrl}/api/auth/me`,
       buildAuthedFetchOptions({ method: 'GET' })
     );
-    if (!response.ok) {
-      return { authenticated: false, user: null, demoAuthEnabled: false };
+    let data = null;
+    try {
+      data = await response.json();
+    } catch {
+      data = null;
     }
-    const data = await response.json();
+
+    if (!response.ok) {
+      if (response.status === 401 || response.status === 403) {
+        clearClientSession();
+      }
+      return {
+        authenticated: false,
+        user: null,
+        demoAuthEnabled: Boolean(data?.demoAuthEnabled),
+        backendReachable: response.status < 500,
+        status: response.status,
+        error: data?.error || `Authentication check failed (HTTP ${response.status}).`,
+      };
+    }
+
     if (data?.authenticated && data?.user) {
       const remember = Boolean(localStorage.getItem(AUTH_STORAGE_KEY)) || !sessionStorage.getItem(AUTH_STORAGE_KEY);
       saveSessionUser(data.user, remember, null);
-      return data;
+      return { ...data, backendReachable: true };
     }
-    localStorage.removeItem(AUTH_STORAGE_KEY);
-    sessionStorage.removeItem(AUTH_STORAGE_KEY);
-    clearSessionToken();
+
+    clearClientSession();
     return {
       authenticated: false,
       user: null,
       demoAuthEnabled: Boolean(data?.demoAuthEnabled),
+      backendReachable: true,
     };
-  } catch {
-    return { authenticated: Boolean(getCurrentUser()), user: getCurrentUser(), demoAuthEnabled: false };
+  } catch (err) {
+    return {
+      authenticated: false,
+      user: null,
+      demoAuthEnabled: false,
+      backendReachable: false,
+      error: err?.message || 'Unable to verify session with backend server.',
+    };
   }
 }
 
@@ -236,9 +280,7 @@ export function logoutUser() {
     );
     fetch(`${baseUrl}/api/auth/logout`, buildAuthedFetchOptions({ method: 'POST' })).catch(() => {});
   }
-  localStorage.removeItem(AUTH_STORAGE_KEY);
-  sessionStorage.removeItem(AUTH_STORAGE_KEY);
-  clearSessionToken();
+  clearClientSession();
 }
 
 /**
