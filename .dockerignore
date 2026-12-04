@@ -8,6 +8,10 @@ scratch
 benchmarks
 .env
 .env.*
+**/.env
+**/.env.*
+.netq_auth_secret
+**/.netq_auth_secret
 *.local
 *.lnk
 *.traineddata
@@ -17,7 +21,12 @@ __pycache__
 *.pyo
 python-backend/__pycache__
 python-backend/**/__pycache__
+*.sqlite3
+**/*.sqlite3
+**/*.sqlite3-*
 python-backend/database/*.sqlite3
 python-backend/database/*.sqlite3-*
 python-backend/uploads
 python-backend/test_*.py
+python-backend/benchmark_*.py
+benchmark_*.py

@@ -72,7 +72,96 @@ _PROCESS_FALLBACK_SECRET = secrets.token_urlsafe(48)
 _SECRET_LOCK = threading.Lock()
 _PERSISTED_SECRET_CACHE: Dict[str, bytes] = {}
 _REVOKED_JTIS: set[str] = set()
+_REVOKED_EXPIRIES: Dict[str, int] = {}
 _REVOKED_LOCK = threading.Lock()
+
+
+def _resolve_revocation_db(db: Optional[DatabaseManager] = None) -> Optional[DatabaseManager]:
+    if db is not None:
+        return None if str(db.db_path) == ":memory:" else db
+    db_path = get_default_db_path()
+    if str(db_path) == ":memory:":
+        return None
+    return DatabaseManager(db_path)
+
+
+def _ensure_revoked_tokens_table(conn: Any) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS revoked_tokens (
+            jti TEXT PRIMARY KEY,
+            expires_at INTEGER NOT NULL,
+            revoked_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_revoked_tokens_expires ON revoked_tokens(expires_at)"
+    )
+
+
+def cleanup_expired_revocations(
+    db: Optional[DatabaseManager] = None,
+    now_ts: Optional[int] = None,
+) -> int:
+    """Remove expired JWT revocation entries from memory cache and SQLite store."""
+    now = int(now_ts if now_ts is not None else time.time())
+    with _REVOKED_LOCK:
+        expired_keys = [k for k, exp in _REVOKED_EXPIRIES.items() if exp <= now]
+        for k in expired_keys:
+            _REVOKED_EXPIRIES.pop(k, None)
+            _REVOKED_JTIS.discard(k)
+
+    target_db = _resolve_revocation_db(db)
+    if target_db is None:
+        return len(expired_keys)
+
+    try:
+        with target_db.transaction() as conn:
+            _ensure_revoked_tokens_table(conn)
+            cur = conn.execute("DELETE FROM revoked_tokens WHERE expires_at <= ?", (now,))
+            return int(cur.rowcount or 0)
+    except Exception:
+        return len(expired_keys)
+
+
+def is_token_revoked(jti: str, db: Optional[DatabaseManager] = None) -> bool:
+    """Check whether a JWT ID is revoked in worker memory or persisted SQLite table."""
+    if not jti:
+        return False
+    now = int(time.time())
+    with _REVOKED_LOCK:
+        if jti in _REVOKED_JTIS:
+            exp = _REVOKED_EXPIRIES.get(jti)
+            if exp is None or exp > now:
+                return True
+            _REVOKED_EXPIRIES.pop(jti, None)
+            _REVOKED_JTIS.discard(jti)
+
+    target_db = _resolve_revocation_db(db)
+    if target_db is None:
+        return False
+
+    try:
+        conn = target_db.connect()
+        try:
+            _ensure_revoked_tokens_table(conn)
+            row = conn.execute(
+                "SELECT expires_at FROM revoked_tokens WHERE jti = ?",
+                (jti,),
+            ).fetchone()
+        finally:
+            conn.close()
+        if row is not None:
+            exp_val = int(row["expires_at"])
+            if exp_val > now:
+                with _REVOKED_LOCK:
+                    _REVOKED_JTIS.add(jti)
+                    _REVOKED_EXPIRIES[jti] = exp_val
+                return True
+        return False
+    except Exception:
+        return False
 
 
 def _resolve_auth_key_path() -> Optional[Path]:
@@ -307,9 +396,8 @@ def verify_session_token_detailed(token: Optional[str]) -> tuple[Optional[Dict[s
         if int(payload.get("exp") or 0) <= int(time.time()):
             return None, "SESSION_EXPIRED", "Your session has expired. Please sign in again."
         jti = str(payload.get("jti") or "")
-        with _REVOKED_LOCK:
-            if jti and jti in _REVOKED_JTIS:
-                return None, "UNAUTHORIZED", "Session has been signed out or revoked. Please sign in again."
+        if jti and is_token_revoked(jti):
+            return None, "UNAUTHORIZED", "Session has been signed out or revoked. Please sign in again."
         if payload.get("role") not in VALID_ROLES:
             return None, "UNAUTHORIZED", "Invalid session role claims. Please sign in again."
         return payload, None, None
@@ -322,11 +410,30 @@ def verify_session_token(token: Optional[str]) -> Optional[Dict[str, Any]]:
     return payload
 
 
-def revoke_session_token(token: Optional[str]) -> None:
+def revoke_session_token(token: Optional[str], db: Optional[DatabaseManager] = None) -> None:
     payload = verify_session_token(token)
     if payload and payload.get("jti"):
+        jti = str(payload["jti"])
+        exp = int(payload.get("exp") or (int(time.time()) + SESSION_TTL_SECONDS))
         with _REVOKED_LOCK:
-            _REVOKED_JTIS.add(str(payload["jti"]))
+            _REVOKED_JTIS.add(jti)
+            _REVOKED_EXPIRIES[jti] = exp
+        target_db = _resolve_revocation_db(db)
+        if target_db is not None:
+            now_ts = int(time.time())
+            try:
+                with target_db.transaction() as conn:
+                    _ensure_revoked_tokens_table(conn)
+                    conn.execute(
+                        """
+                        INSERT OR REPLACE INTO revoked_tokens (jti, expires_at, revoked_at)
+                        VALUES (?, ?, ?)
+                        """,
+                        (jti, exp, utc_now_iso()),
+                    )
+                    conn.execute("DELETE FROM revoked_tokens WHERE expires_at <= ?", (now_ts,))
+            except Exception:
+                pass
 
 
 def extract_request_token() -> Optional[str]:

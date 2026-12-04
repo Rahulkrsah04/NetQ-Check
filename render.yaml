@@ -18,7 +18,7 @@ services:
       - key: NETQ_AUTH_SECRET
         generateValue: true
       - key: NETQ_ENABLE_DEMO_AUTH
-        value: "true"
+        value: "false"
       - key: TESSERACT_CMD
         value: /usr/bin/tesseract
       - key: LOG_LEVEL

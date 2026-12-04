@@ -1,0 +1,71 @@
+name: NetQ Check — Linux Docker Verification
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  docker-linux-verify:
+    name: Build & Verify Linux Docker Runtime
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11 for verification harness
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Build production Docker image
+        run: docker build -t netq-check:ci-verify .
+
+      - name: Start NetQ Check container with persistent volume
+        run: |
+          docker volume create netq_ci_data
+          docker run -d \
+            --name netq-ci-verify \
+            -p 127.0.0.1:5001:5001 \
+            -v netq_ci_data:/var/data \
+            -e NETQ_DB_PATH=/var/data/netq_check.sqlite3 \
+            -e NETQ_UPLOADS_DIR=/var/data/uploads/images \
+            -e LOG_LEVEL=INFO \
+            netq-check:ci-verify
+
+      - name: Verify Linux OCR C-API, security defaults, and volume persistence
+        run: |
+          python3 scripts/ci_docker_verify.py \
+            --container netq-ci-verify \
+            --base-url http://127.0.0.1:5001 \
+            --report-out ci-docker-verify-report.json
+
+      - name: Print sanitized verification summary
+        if: always()
+        run: |
+          if [ -f ci-docker-verify-report.json ]; then
+            cat ci-docker-verify-report.json
+          fi
+
+      - name: Capture container logs
+        if: always()
+        run: docker logs netq-ci-verify > ci-container.log 2>&1 || true
+
+      - name: Upload Docker verification artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: netq-linux-docker-verification
+          path: |
+            ci-docker-verify-report.json
+            ci-container.log
+          retention-days: 14
+
+      - name: Cleanup Docker container and volume
+        if: always()
+        run: |
+          docker rm -f netq-ci-verify || true
+          docker volume rm -f netq_ci_data || true

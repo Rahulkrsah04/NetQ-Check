@@ -210,6 +210,103 @@ class SecurityAuthTests(unittest.TestCase):
             else:
                 os.environ["NETQ_ENABLE_DEMO_AUTH"] = prev_demo
 
+    def test_08_demo_auth_disabled_by_default_and_docker_configs_hardened(self) -> None:
+        prev_demo = os.environ.pop("NETQ_ENABLE_DEMO_AUTH", None)
+        try:
+            denied = self.client.post("/api/auth/demo-login", json={"role": "INSPECTOR"})
+            self.assertEqual(denied.status_code, 403)
+            self.assertEqual(denied.get_json()["code"], "DEMO_AUTH_DISABLED")
+
+            me_resp = self.client.get("/api/auth/me")
+            self.assertEqual(me_resp.status_code, 200)
+            self.assertFalse(me_resp.get_json()["demoAuthEnabled"])
+        finally:
+            if prev_demo is not None:
+                os.environ["NETQ_ENABLE_DEMO_AUTH"] = prev_demo
+
+        root = Path(__file__).resolve().parent.parent
+        dockerfile_text = (root / "Dockerfile").read_text(encoding="utf-8")
+        render_yaml_text = (root / "render.yaml").read_text(encoding="utf-8")
+        dockerignore_text = (root / ".dockerignore").read_text(encoding="utf-8")
+
+        self.assertIn("NETQ_ENABLE_DEMO_AUTH=false", dockerfile_text)
+        self.assertNotIn("NETQ_ENABLE_DEMO_AUTH=true", dockerfile_text)
+        self.assertIn('value: "false"', render_yaml_text)
+        self.assertIn(".netq_auth_secret", dockerignore_text)
+        self.assertIn("**/.netq_auth_secret", dockerignore_text)
+        self.assertIn("benchmark_*.py", dockerignore_text)
+
+    def test_09_persisted_revocation_across_worker_restart_and_expiry_cleanup(self) -> None:
+        import time
+        import auth_service
+
+        prev_demo = os.environ.get("NETQ_ENABLE_DEMO_AUTH")
+        try:
+            # 1. Logout revocation survives Gunicorn worker restart (cleared in-memory _REVOKED_JTIS)
+            reg_resp = self.client.post(
+                "/api/auth/register",
+                json={
+                    "email": "revoke.worker@example.com",
+                    "password": "StrongPassword!9",
+                    "name": "Revoke Worker Test",
+                },
+            )
+            self.assertEqual(reg_resp.status_code, 201)
+            tok1 = reg_resp.get_json()["token"]
+
+            out_resp = self.client.post("/api/auth/logout", headers={"Authorization": f"Bearer {tok1}"})
+            self.assertEqual(out_resp.status_code, 200)
+
+            with auth_service._REVOKED_LOCK:
+                auth_service._REVOKED_JTIS.clear()
+                auth_service._REVOKED_EXPIRIES.clear()
+
+            after_restart = self.client.get("/api/inspections", headers={"Authorization": f"Bearer {tok1}"})
+            self.assertEqual(after_restart.status_code, 401)
+            self.assertEqual(after_restart.get_json()["code"], "UNAUTHORIZED")
+
+            # 2. Switch-role old token revocation survives worker restart
+            os.environ["NETQ_ENABLE_DEMO_AUTH"] = "true"
+            adm_login = self.client.post("/api/auth/demo-login", json={"role": "ADMIN"})
+            self.assertEqual(adm_login.status_code, 200)
+            adm_tok = adm_login.get_json()["token"]
+
+            sw_resp = self.client.post(
+                "/api/auth/switch-role",
+                json={"role": "SUPERVISOR"},
+                headers={"Authorization": f"Bearer {adm_tok}"},
+            )
+            self.assertEqual(sw_resp.status_code, 200)
+            new_tok = sw_resp.get_json()["token"]
+
+            with auth_service._REVOKED_LOCK:
+                auth_service._REVOKED_JTIS.clear()
+                auth_service._REVOKED_EXPIRIES.clear()
+
+            old_adm_check = self.client.get("/api/audit-logs", headers={"Authorization": f"Bearer {adm_tok}"})
+            self.assertEqual(old_adm_check.status_code, 401)
+            new_sup_check = self.client.get("/api/inspections", headers={"Authorization": f"Bearer {new_tok}"})
+            self.assertEqual(new_sup_check.status_code, 200)
+
+            # 3. Expired revocation records are safely cleaned while active ones remain
+            db = DatabaseManager(os.environ["NETQ_DB_PATH"])
+            now = int(time.time())
+            with db.transaction() as conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO revoked_tokens (jti, expires_at, revoked_at) VALUES (?, ?, ?)",
+                    ("JTI-EXPIRED-OLD", now - 60, "2026-01-01T00:00:00Z"),
+                )
+            removed = auth_service.cleanup_expired_revocations(db=db, now_ts=now)
+            self.assertGreaterEqual(removed, 1)
+
+            still_blocked = self.client.get("/api/inspections", headers={"Authorization": f"Bearer {adm_tok}"})
+            self.assertEqual(still_blocked.status_code, 401)
+        finally:
+            if prev_demo is None:
+                os.environ.pop("NETQ_ENABLE_DEMO_AUTH", None)
+            else:
+                os.environ["NETQ_ENABLE_DEMO_AUTH"] = prev_demo
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
