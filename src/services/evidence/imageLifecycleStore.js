@@ -18,14 +18,14 @@ export function registerManagedImage(imageId, file, fallbackDataUrl = null) {
   if (existing?.objectUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
     try {
       URL.revokeObjectURL(existing.objectUrl);
-    } catch (_) {}
+    } catch { /* best-effort cleanup; failure is non-fatal */ }
   }
 
   let objectUrl = '';
   if (file && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
     try {
       objectUrl = URL.createObjectURL(file);
-    } catch (_) {
+    } catch {
       objectUrl = '';
     }
   }
@@ -46,7 +46,7 @@ export function getManagedImageUrl(imageId) {
   if (!entry.objectUrl && entry.file && typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
     try {
       entry.objectUrl = URL.createObjectURL(entry.file);
-    } catch (_) {
+    } catch {
       entry.objectUrl = '';
     }
   }
@@ -59,7 +59,7 @@ export function releaseManagedImage(imageId) {
   if (entry?.objectUrl && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
     try {
       URL.revokeObjectURL(entry.objectUrl);
-    } catch (_) {}
+    } catch { /* best-effort cleanup; failure is non-fatal */ }
   }
   imageRegistry.delete(imageId);
 }

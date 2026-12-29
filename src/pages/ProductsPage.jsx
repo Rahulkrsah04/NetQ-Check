@@ -1,14 +1,17 @@
-﻿// ============================================================
+// ============================================================
 // NetQ Check — Master Products Catalog Page
 // Real database query for products with search, category filtering & timeline links
 // ============================================================
 
-import React, { useState } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
-import { Package, Search, History, PlusCircle, Factory, Filter } from 'lucide-react';
+import { Package, Search, History, PlusCircle, Filter } from 'lucide-react';
 import { StatusBadge } from '../components/ui/StatusBadge';
-import { searchProducts } from '../services/repositories/productRepository';
-import { getScansByProductId } from '../services/repositories/scanRepository';
+import BackendErrorBanner from '../components/ui/BackendErrorBanner';
+import {
+  classifyBackendError,
+  fetchProductsFromSQLite,
+} from '../services/compliance/pythonComplianceService';
 import { PRODUCT_CATEGORIES } from '../services/ruleEngine/productCategories';
 import { format } from 'date-fns';
 
@@ -16,12 +19,30 @@ export default function ProductsPage() {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('ALL');
   const [selectedStatus, setSelectedStatus] = useState('ALL');
+  const [products, setProducts] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [backendError, setBackendError] = useState(null);
 
-  const products = searchProducts({
-    search: searchTerm,
-    categoryId: selectedCategory,
-    status: selectedStatus,
-  });
+  const loadProducts = useCallback(async () => {
+    setLoading(true);
+    setBackendError(null);
+    try {
+      const items = await fetchProductsFromSQLite({
+        search: searchTerm,
+        category: selectedCategory,
+        status: selectedStatus,
+      });
+      setProducts(items);
+    } catch (err) {
+      setBackendError(classifyBackendError(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [searchTerm, selectedCategory, selectedStatus]);
+
+  useEffect(() => {
+    loadProducts();
+  }, [loadProducts]);
 
   return (
     <div className="animate-fade-in space-y-6">
@@ -79,7 +100,14 @@ export default function ProductsPage() {
       </div>
 
       {/* Product Cards Grid */}
-      {products.length === 0 ? (
+      {backendError ? (
+        <BackendErrorBanner error={backendError} onRetry={loadProducts} />
+      ) : loading ? (
+        <div className="card py-12 text-center space-y-2.5">
+          <div className="w-7 h-7 border-2 border-[#0F766E] border-t-transparent rounded-full animate-spin mx-auto" />
+          <p className="text-xs text-[var(--text-secondary)]">Loading product inventory from SQLite...</p>
+        </div>
+      ) : products.length === 0 ? (
         <div className="card text-center py-12">
           <Package className="w-12 h-12 text-[var(--text-secondary)]/50 mx-auto mb-3" />
           <h3 className="font-semibold text-[var(--text-primary)] text-base">No Products Found</h3>
@@ -92,8 +120,7 @@ export default function ProductsPage() {
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {products.map(product => {
-            const scans = getScansByProductId(product.productId);
-            const totalScans = scans.length || product.totalScans || 0;
+            const totalScans = product.totalScans || 0;
 
             return (
               <div key={product.productId} className="card card-hover flex flex-col justify-between">

@@ -113,7 +113,7 @@ export async function preprocessWithPythonBackend(
       const payload = await response.json();
       if (payload?.error) detail = payload.error;
       if (payload?.code) code = payload.code;
-    } catch (_) {}
+    } catch { /* best-effort cleanup; failure is non-fatal */ }
     if (response.status === 401) {
       notifyAuthInvalidated({ status: 401, code, message: detail });
     }

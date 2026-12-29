@@ -4,7 +4,7 @@
 // preserves active scan session in sessionStorage, and prevents WSOD.
 // ============================================================
 
-import React, { Component } from 'react';
+import { Component } from 'react';
 import { ShieldAlert, RefreshCw, LayoutDashboard } from 'lucide-react';
 
 export default class ErrorBoundary extends Component {
@@ -34,7 +34,9 @@ export default class ErrorBoundary extends Component {
     if (typeof this.props.onError === 'function') {
       try {
         this.props.onError(error, errorInfo);
-      } catch (_) {}
+      } catch {
+        // Ignore downstream error callback failures inside ErrorBoundary
+      }
     }
   }
 
@@ -44,7 +46,9 @@ export default class ErrorBoundary extends Component {
     if (typeof this.props.onReset === 'function') {
       try {
         this.props.onReset();
-      } catch (_) {}
+      } catch {
+        // Ignore reset hook failures during recovery
+      }
     }
   };
 

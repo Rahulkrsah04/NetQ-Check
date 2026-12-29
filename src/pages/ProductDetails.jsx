@@ -1,25 +1,74 @@
-﻿// ============================================================
+// ============================================================
 // NetQ Check — Product Details & Inspection Timeline Page
 // Master product details, inspection timeline & inspection comparison modal
 // ============================================================
 
-import React, { useState } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { getProductById } from '../services/repositories/productRepository';
-import { getScansByProductId } from '../services/repositories/scanRepository';
-import { getAssessmentByScanId } from '../services/repositories/assessmentRepository';
 import { StatusBadge } from '../components/ui/StatusBadge';
+import BackendErrorBanner from '../components/ui/BackendErrorBanner';
 import ScanComparisonModal from '../components/comparison/ScanComparisonModal';
-import { ArrowLeft, Package, Calendar, Layers, Factory, History, FileText, ChevronRight, AlertCircle, PlusCircle, ArrowRightLeft } from 'lucide-react';
+import {
+  classifyBackendError,
+  fetchProductDetailFromSQLite,
+} from '../services/compliance/pythonComplianceService';
+import { ArrowLeft, Package, Calendar, Factory, History, FileText, ChevronRight, PlusCircle, ArrowRightLeft } from 'lucide-react';
 import { format } from 'date-fns';
 import toast from 'react-hot-toast';
 
 export default function ProductDetails() {
   const { id } = useParams();
   const [isCompareOpen, setIsCompareOpen] = useState(false);
+  const [product, setProduct] = useState(null);
+  const [scans, setScans] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [backendError, setBackendError] = useState(null);
 
-  const product = getProductById(id);
-  const scans = getScansByProductId(id);
+  const loadProductDetail = useCallback(async () => {
+    setLoading(true);
+    setBackendError(null);
+    try {
+      const detail = await fetchProductDetailFromSQLite(id);
+      setProduct(detail.product || null);
+      setScans(detail.scans || []);
+    } catch (err) {
+      if (err?.status === 404) {
+        setProduct(null);
+        setScans([]);
+      } else {
+        setBackendError(classifyBackendError(err));
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [id]);
+
+  useEffect(() => {
+    loadProductDetail();
+  }, [loadProductDetail]);
+
+  if (loading) {
+    return (
+      <div className="max-w-4xl py-16 text-center space-y-3">
+        <div className="w-8 h-8 border-2 border-[#0F766E] border-t-transparent rounded-full animate-spin mx-auto" />
+        <p className="text-sm text-[var(--text-secondary)]">Loading product inventory details from SQLite...</p>
+      </div>
+    );
+  }
+
+  if (backendError) {
+    return (
+      <div className="max-w-3xl py-8 space-y-4">
+        <BackendErrorBanner error={backendError} onRetry={loadProductDetail} />
+        <div>
+          <Link to="/products" className="btn btn-secondary btn-sm inline-flex items-center gap-1.5">
+            <ArrowLeft className="w-4 h-4" />
+            Back to Products Catalog
+          </Link>
+        </div>
+      </div>
+    );
+  }
 
   if (!product) {
     return (
@@ -66,7 +115,9 @@ export default function ProductDetails() {
           {scans.length >= 1 && (
             <button
               onClick={handleOpenCompare}
-              className="btn btn-secondary btn-sm flex items-center gap-1.5 font-semibold text-[var(--text-primary)] border-[var(--color-border)] hover:bg-[var(--bg-elevated)]"
+              disabled={scans.length < 2}
+              title={scans.length < 2 ? 'At least 2 inspections are needed to compare revisions' : 'Compare two inspections'}
+              className="btn btn-secondary btn-sm flex items-center gap-1.5 font-semibold text-[var(--text-primary)] border-[var(--color-border)] hover:bg-[var(--bg-elevated)] disabled:opacity-50 disabled:cursor-not-allowed"
             >
               <ArrowRightLeft className="w-4 h-4 text-[#0F766E] dark:text-[#2DD4BF]" />
               Compare Inspections ({scans.length})
@@ -165,8 +216,7 @@ export default function ProductDetails() {
         ) : (
           <div className="relative pl-6 space-y-6 before:absolute before:left-2.5 before:top-2 before:bottom-2 before:w-0.5 before:bg-[var(--color-border)]">
             {scans.map((scan, idx) => {
-              const assessment = getAssessmentByScanId(scan.scanId);
-              const status = assessment?.overallStatus || scan.status;
+              const status = scan.status || 'NEEDS_REVIEW';
 
               return (
                 <div key={scan.scanId} className="relative group">
@@ -196,7 +246,7 @@ export default function ProductDetails() {
                     </div>
 
                     <Link
-                      to={`/result/${assessment?.assessmentId || scan.scanId}`}
+                      to={`/result/${scan.assessmentId || scan.scanId}`}
                       className="btn btn-secondary btn-sm flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] border-[var(--color-border)]"
                     >
                       <FileText className="w-3.5 h-3.5 text-[#0F766E] dark:text-[#2DD4BF]" />

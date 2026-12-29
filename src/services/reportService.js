@@ -4,6 +4,8 @@
 // ============================================================
 
 import { getStatusConfig } from './complianceEngine.js';
+import { buildAuthedFetchOptions } from './auth/sessionToken.js';
+import { getPythonBackendUrl } from './compliance/pythonComplianceService.js';
 
 /**
  * Extracts canonical/display string from a declaration field object or primitive.
@@ -185,7 +187,7 @@ export function formatPdfDeclarationValue(fieldObj) {
  * @returns {Promise<{ pdf: Object, filename: string }>}
  */
 export async function createPDFReportDocument(reportData) {
-  const { scan, extractedData, normalizedData, complianceResults, summary, overallStatus, category, audit } = reportData;
+  const { scan, extractedData, normalizedData, complianceResults, summary, overallStatus, category, audit, images = [] } = reportData;
   const unifiedDeclarations = buildUnifiedPdfDeclarations({
     extractedData,
     normalizedData: normalizedData || audit?.normalizedData || scan?.normalizedData,
@@ -405,14 +407,49 @@ export async function createPDFReportDocument(reportData) {
   pdf.text(lines, margin + 3, y + 5);
   y += 18;
 
-  // Footer
+  // Attach original stored evidence photos on dedicated pages. Only use the
+  // authenticated image endpoint, never arbitrary URLs supplied by OCR data.
+  for (const image of images.slice(0, 12)) {
+    pdf.addPage();
+    addText('Supporting photograph', margin, 18, { size: 14, style: 'bold' });
+    addText(String(image.imageType || 'Label evidence'), margin, 25, { size: 10 });
+    const imageId = image.imageId;
+    const idLines = pdf.splitTextToSize('Evidence ID: ' + String(imageId || 'Not available'), contentW);
+    pdf.text(idLines, margin, 32);
+    const top = 32 + idLines.length * 5;
+    try {
+      if (!imageId || typeof document === 'undefined') throw new Error('Original photo unavailable');
+      const response = await fetch(`${getPythonBackendUrl()}/api/images/${encodeURIComponent(imageId)}`, buildAuthedFetchOptions());
+      if (!response.ok) throw new Error('Original photo unavailable');
+      const bitmap = await createImageBitmap(await response.blob());
+      try {
+        const canvas = document.createElement('canvas');
+        const scale = Math.min(1, 1400 / Math.max(bitmap.width, bitmap.height));
+        canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+        canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        const factor = Math.min(contentW / canvas.width, (pageH - top - 26) / canvas.height);
+        pdf.addImage(canvas.toDataURL('image/jpeg', 0.85), 'JPEG', margin, top,
+          canvas.width * factor, canvas.height * factor);
+      } finally { bitmap.close(); }
+    } catch {
+      addText('Photograph could not be retrieved. Refer to the inspection evidence inventory.', margin, top + 5, { size: 8 });
+    }
+  }
+
+  // Repeat page numbering for every page of the report.
   const totalPages = pdf.getNumberOfPages();
-  addLine(pageH - 10);
-  pdf.setFont('helvetica', 'normal');
-  pdf.setFontSize(7);
-  pdf.setTextColor(107, 114, 128);
-  pdf.text('NetQ Check — Scan. Verify. Comply. (Engine v3.0.0)', margin, pageH - 6);
-  pdf.text(`Page ${totalPages} of ${totalPages}`, pageW - margin, pageH - 6, { align: 'right' });
+  for (let page = 1; page <= totalPages; page++) {
+    pdf.setPage(page);
+    addLine(pageH - 10);
+    pdf.setFont('helvetica', 'normal');
+    pdf.setFontSize(7);
+    pdf.setTextColor(107, 114, 128);
+    pdf.text('NetQ Check — Scan. Verify. Comply. (Engine v3.0.0)', margin, pageH - 6);
+    pdf.text(`Page ${page} of ${totalPages}`, pageW - margin, pageH - 6, { align: 'right' });
+  }
 
   const filename = `NetQCheck_ScreeningReport_${scan?.id || scan?.scanId || Date.now()}.pdf`;
   return { pdf, filename };

@@ -118,8 +118,8 @@ export const RULES_REPOSITORY = [
     manualVerificationAllowed: true,
     dataKey: 'manufactureDate',
     applicableCategories: ['ALL'],
-    patterns: [/(?:mfg|mfd|manufactured|packed|packing|imported|import)\s*(?:date|on|:)?\s*\d{2}[\/\-]\d{4}/i,
-               /(?:best before|use by|expiry|exp|bb)\s*:?\s*\d{2}[\/\-]\d{4}/i],
+    patterns: [/(?:mfg|mfd|manufactured|packed|packing|imported|import)\s*(?:date|on|:)?\s*\d{2}[/-]\d{4}/i,
+               /(?:best before|use by|expiry|exp|bb)\s*:?\s*\d{2}[/-]\d{4}/i],
     keywords: ['mfg date', 'manufactured date', 'packed date', 'date of import', 'best before', 'use by', 'expiry'],
   },
   {
@@ -136,7 +136,7 @@ export const RULES_REPOSITORY = [
     manualVerificationAllowed: true,
     dataKey: 'consumerCare',
     applicableCategories: ['ALL'],
-    patterns: [/(?:consumer|helpline|care|toll.?free|contact)\s*(?:no|number|:)?\s*[+\d\s\-]+/i,
+    patterns: [/(?:consumer|helpline|care|toll.?free|contact)\s*(?:no|number|:)?\s*[+\d\s-]+/i,
                /1[89]00\s*[-\s]?\d{3,4}\s*[-\s]?\d{3,4}/],
     keywords: ['consumer care', 'helpline', 'toll free', 'contact', '1800'],
   },
@@ -188,7 +188,7 @@ export const RULES_REPOSITORY = [
     manualVerificationAllowed: true,
     dataKey: 'batchNumber',
     applicableCategories: ['FOOD_GROCERY', 'BEVERAGES', 'COSMETICS', 'PERSONAL_CARE'],
-    patterns: [/(?:batch|lot|b\.?no|code)\s*:?\s*[a-z0-9\-\.\s]+/i],
+    patterns: [/(?:batch|lot|b\.?no|code)\s*:?\s*[a-z0-9\-.\s]+/i],
     keywords: ['batch no', 'lot no', 'b.no', 'batch code'],
   },
   {
@@ -215,7 +215,7 @@ export const RULES_REPOSITORY = [
  * @param {string} [version='PC_RULES_2011_V1']
  * @returns {Array} List of requirement rules
  */
-export function getRuleSet(version = RULE_SET_VERSION) {
+export function getRuleSet() {
   return RULES_REPOSITORY;
 }
 

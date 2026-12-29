@@ -393,7 +393,7 @@ export async function analyzeImageQuality(imageInput) {
       const image = new Image();
       image.crossOrigin = 'anonymous';
       image.onload = () => resolve(image);
-      image.onerror = (e) => reject(new Error('Failed to load image in quality analyzer'));
+      image.onerror = () => reject(new Error('Failed to load image in quality analyzer'));
       image.src = sourceUrl;
     });
 
@@ -436,7 +436,7 @@ export async function analyzeImageQuality(imageInput) {
   } catch (err) {
     console.warn('Real image quality analysis failed, using fallback:', err);
     if (tempUrlCreated && sourceUrl) {
-      try { URL.revokeObjectURL(sourceUrl); } catch (_) {}
+      try { URL.revokeObjectURL(sourceUrl); } catch { /* best-effort cleanup; failure is non-fatal */ }
     }
 
     return {

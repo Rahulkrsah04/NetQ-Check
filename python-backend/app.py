@@ -13,7 +13,9 @@ import logging
 import os
 from pathlib import Path
 import platform
+import re
 import time
+import uuid
 import cv2
 import numpy as np
 from flask import Flask, Response, g, jsonify, request, send_file, send_from_directory
@@ -45,15 +47,24 @@ from parser import fuse_multi_image_declarations, parse_ocr_declarations
 from persistence_service import (
     DuplicateInspectionError,
     PersistenceValidationError,
+    UnauthorizedRecordError,
+    create_report_record,
+    get_dashboard_summary,
     get_database_manager,
     get_image_record,
     get_inspection,
+    get_product_detail,
     list_audit_logs,
     list_inspections,
+    list_products,
+    list_reports,
     migrate_legacy_localstorage,
     save_complete_inspection,
+    update_inspection_declarations,
 )
 from security import apply_security_headers, get_allowed_origins, rate_limit
+from inspection_extensions import (analyze_readability, set_calibration, followup_for,
+    update_followup, followup_counts, build_editable_report)
 
 APP_VERSION = "1.0.0"
 
@@ -86,6 +97,7 @@ EXPOSE_HEADERS = [
     "X-Preprocess-Threshold-Applied",
     "X-Preprocess-Pipeline",
     "X-Preprocess-Time-Ms",
+    "X-Request-Id",
 ]
 
 app = Flask(__name__, static_folder=None)
@@ -103,11 +115,68 @@ _db_manager = get_database_manager()
 ensure_seed_users(_db_manager)
 
 
+_REQ_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+
+
+def _get_request_id() -> str:
+    rid = getattr(g, "request_id", None)
+    if rid:
+        return str(rid)
+    incoming = (request.headers.get("X-Request-Id") or "").strip()
+    rid = incoming if incoming and _REQ_ID_RE.match(incoming) else f"REQ-{uuid.uuid4().hex[:12]}"
+    g.request_id = rid
+    return rid
+
+
+def _internal_error_response(stage: str, *, scan_id: str = "") -> tuple[Response, int]:
+    req_id = _get_request_id()
+    error_id = f"ERR-{uuid.uuid4().hex[:8].upper()}"
+    logger.exception(
+        "INTERNAL_ERROR reqId=%s errorId=%s stage=%s method=%s path=%s scanId=%s",
+        req_id,
+        error_id,
+        stage,
+        request.method,
+        request.path,
+        scan_id or "-",
+    )
+    return (
+        jsonify(
+            {
+                "success": False,
+                "code": "INTERNAL_ERROR",
+                "error": f"Internal server error (ref: {error_id}).",
+                "errorId": error_id,
+                "requestId": req_id,
+            }
+        ),
+        500,
+    )
+
+
+@app.before_request
+def _bind_request_correlation_id() -> None:
+    _get_request_id()
+
+
 @app.after_request
 def _add_security_headers(response: Response) -> Response:
+    response.headers.setdefault("X-Request-Id", _get_request_id())
     if request.path.startswith("/api/"):
         response.headers.setdefault("Cache-Control", "no-store")
     return apply_security_headers(response)
+
+
+@app.before_request
+def prevent_cross_site_state_changes():
+    if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
+        origin = request.headers.get("Origin")
+        allowed = set(get_allowed_origins()) | {request.host_url.rstrip("/")}
+        if (origin is not None and origin.rstrip("/") not in allowed) or (
+            origin is None and request.headers.get("Sec-Fetch-Site") == "cross-site"
+        ):
+            return jsonify({"success": False, "code": "FORBIDDEN", "error": "Untrusted request origin."}), 403
+    return None
 
 
 @app.get("/health")
@@ -173,6 +242,8 @@ def auth_me():
 @rate_limit("auth", max_requests=25, window_seconds=60)
 def auth_login():
     data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"success": False, "error": "Expected JSON object."}), 400
     email = str(data.get("email") or "").strip()
     password = str(data.get("password") or "")
     requested_role = str(data.get("role") or "").strip().upper()
@@ -237,6 +308,8 @@ def auth_demo_login():
 @rate_limit("auth", max_requests=20, window_seconds=60)
 def auth_register():
     data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"success": False, "error": "Expected JSON object."}), 400
     email = str(data.get("email") or "").strip()
     password = str(data.get("password") or "")
     name = str(data.get("name") or data.get("displayName") or "").strip()
@@ -259,6 +332,7 @@ def auth_register():
 
 @app.post("/api/auth/switch-role")
 @require_auth
+@rate_limit("auth_switch_role", max_requests=20, window_seconds=60)
 def auth_switch_role():
     data = request.get_json(silent=True) or {}
     target_role = str(data.get("role") or "").strip().upper()
@@ -338,8 +412,8 @@ def preprocess():
         result = preprocess_label_image(image_bytes, filename=filename)
     except ImageValidationError as exc:
         return jsonify({"error": str(exc), "code": "INVALID_IMAGE"}), 400
-    except Exception as exc:
-        return jsonify({"error": f"OpenCV preprocessing failed: {exc}", "code": "PROCESSING_ERROR"}), 500
+    except Exception:
+        return _internal_error_response("preprocess")
 
     meta = result.metadata
     resp = Response(result.png_bytes, status=200, mimetype="image/png")
@@ -401,18 +475,22 @@ def ocr_extract():
     image_type = (request.headers.get("X-Image-Type") or request.form.get("imageType") or "").strip()
     req_started = time.perf_counter()
     uploaded = request.files["image"]
-    image_bytes = uploaded.read()
-    upload_read_ms = round((time.perf_counter() - req_started) * 1000.0, 2)
+    try:
+        image_bytes = uploaded.read()
+        upload_read_ms = round((time.perf_counter() - req_started) * 1000.0, 2)
 
-    payload, status_code = ocr_engine.extract_from_bytes(
-        image_bytes,
-        filename=uploaded.filename or "",
-        language=language,
-        psm=psm,
-        scan_id=scan_id,
-        image_id=image_id,
-        image_type=image_type,
-    )
+        payload, status_code = ocr_engine.extract_from_bytes(
+            image_bytes,
+            filename=uploaded.filename or "",
+            language=language,
+            psm=psm,
+            scan_id=scan_id,
+            image_id=image_id,
+            image_type=image_type,
+        )
+    except Exception:
+        return _internal_error_response("ocr_extract", scan_id=scan_id)
+
     handler_total_ms = round((time.perf_counter() - req_started) * 1000.0, 2)
     meta = payload.get("image_metadata")
     if isinstance(meta, dict):
@@ -420,7 +498,8 @@ def ocr_extract():
         timings["uploadReadMs"] = upload_read_ms
         timings["flaskExtractHandlerMs"] = handler_total_ms
     logger.info(
-        "API_OCR_EXTRACT scanId=%s imageId=%s status=%s bytes=%s uploadReadMs=%.2f handlerMs=%.2f",
+        "API_OCR_EXTRACT reqId=%s scanId=%s imageId=%s status=%s bytes=%s uploadReadMs=%.2f handlerMs=%.2f",
+        _get_request_id(),
         scan_id or "-",
         image_id or "-",
         status_code,
@@ -433,160 +512,181 @@ def ocr_extract():
 
 @app.post("/ocr/parse")
 @require_auth
+@rate_limit("ocr_parse", max_requests=60, window_seconds=60)
 def ocr_parse():
     t0 = time.perf_counter()
     data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"success": False, "code": "INVALID_PAYLOAD", "error": "Expected JSON object body."}), 400
     scan_id = (request.headers.get("X-Scan-Id") or data.get("scanId") or "").strip()
-    images = data.get("images")
-    if isinstance(images, list) and len(images) > 0:
-        parsed_per_image = []
-        t_parse_start = time.perf_counter()
-        for idx, item in enumerate(images, start=1):
-            raw_text = item.get("raw_text") or ""
-            lines = item.get("lines") or []
-            img_id = item.get("source_image_id") or item.get("imageId") or f"IMG-{idx:02d}"
-            img_type = item.get("source_image_type") or item.get("imageType") or "Front Label"
-            parsed = parse_ocr_declarations(
-                raw_text,
-                lines=lines,
-                source_image_id=img_id,
-                source_image_type=img_type,
+    try:
+        images = data.get("images")
+        if isinstance(images, list) and len(images) > 0:
+            parsed_per_image = []
+            t_parse_start = time.perf_counter()
+            for idx, item in enumerate(images, start=1):
+                if not isinstance(item, dict):
+                    return jsonify({"success": False, "code": "INVALID_PAYLOAD", "error": "Each item in 'images' must be a JSON object."}), 400
+                raw_text = item.get("raw_text") or ""
+                lines = item.get("lines") or []
+                img_id = item.get("source_image_id") or item.get("imageId") or f"IMG-{idx:02d}"
+                img_type = item.get("source_image_type") or item.get("imageType") or "Front Label"
+                parsed = parse_ocr_declarations(
+                    raw_text,
+                    lines=lines,
+                    source_image_id=img_id,
+                    source_image_type=img_type,
+                )
+                parsed_per_image.append(
+                    {
+                        "sourceImageId": img_id,
+                        "sourceImageType": img_type,
+                        "extractedData": parsed,
+                    }
+                )
+            parse_ms = round((time.perf_counter() - t_parse_start) * 1000.0, 2)
+            t_fuse_start = time.perf_counter()
+            fused = fuse_multi_image_declarations(parsed_per_image)
+            fusion_ms = round((time.perf_counter() - t_fuse_start) * 1000.0, 2)
+            total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            logger.info(
+                "API_OCR_PARSE reqId=%s scanId=%s mode=multi_image images=%s parseMs=%.2f fusionMs=%.2f totalMs=%.2f",
+                _get_request_id(),
+                scan_id or "-",
+                len(images),
+                parse_ms,
+                fusion_ms,
+                total_ms,
             )
-            parsed_per_image.append(
-                {
-                    "sourceImageId": img_id,
-                    "sourceImageType": img_type,
-                    "extractedData": parsed,
-                }
-            )
-        parse_ms = round((time.perf_counter() - t_parse_start) * 1000.0, 2)
-        t_fuse_start = time.perf_counter()
-        fused = fuse_multi_image_declarations(parsed_per_image)
-        fusion_ms = round((time.perf_counter() - t_fuse_start) * 1000.0, 2)
-        total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-        logger.info(
-            "API_OCR_PARSE scanId=%s mode=multi_image images=%s parseMs=%.2f fusionMs=%.2f totalMs=%.2f",
-            scan_id or "-",
-            len(images),
-            parse_ms,
-            fusion_ms,
-            total_ms,
+            return jsonify({
+                "success": True,
+                "mode": "multi_image",
+                **fused,
+                "perImage": parsed_per_image,
+                "timings": {"parseMs": parse_ms, "fusionMs": fusion_ms, "totalMs": total_ms},
+            }), 200
+
+        raw_text = data.get("raw_text")
+        if not isinstance(raw_text, str):
+            return jsonify({"success": False, "error": "Missing 'raw_text' string or 'images' array in JSON body."}), 400
+
+        img_id = data.get("source_image_id") or "IMG-01"
+        parsed = parse_ocr_declarations(
+            raw_text,
+            lines=data.get("lines") or [],
+            source_image_id=img_id,
+            source_image_type=data.get("source_image_type") or "Front Label",
         )
-        return jsonify({
-            "success": True,
-            "mode": "multi_image",
-            **fused,
-            "perImage": parsed_per_image,
-            "timings": {"parseMs": parse_ms, "fusionMs": fusion_ms, "totalMs": total_ms},
-        }), 200
-
-    raw_text = data.get("raw_text")
-    if not isinstance(raw_text, str):
-        return jsonify({"success": False, "error": "Missing 'raw_text' string or 'images' array in JSON body."}), 400
-
-    img_id = data.get("source_image_id") or "IMG-01"
-    parsed = parse_ocr_declarations(
-        raw_text,
-        lines=data.get("lines") or [],
-        source_image_id=img_id,
-        source_image_type=data.get("source_image_type") or "Front Label",
-    )
-    total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-    logger.info("API_OCR_PARSE scanId=%s imageId=%s mode=single_image totalMs=%.2f", scan_id or "-", img_id, total_ms)
-    return jsonify({"success": True, "mode": "single_image", "declarations": parsed, "timings": {"parseMs": total_ms, "totalMs": total_ms}}), 200
+        total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        logger.info("API_OCR_PARSE reqId=%s scanId=%s imageId=%s mode=single_image totalMs=%.2f", _get_request_id(), scan_id or "-", img_id, total_ms)
+        return jsonify({"success": True, "mode": "single_image", "declarations": parsed, "timings": {"parseMs": total_ms, "totalMs": total_ms}}), 200
+    except Exception:
+        return _internal_error_response("ocr_parse", scan_id=scan_id)
 
 
 @app.post("/ocr/normalize")
 @require_auth
+@rate_limit("ocr_normalize", max_requests=60, window_seconds=60)
 def ocr_normalize():
     t0 = time.perf_counter()
     data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"success": False, "code": "INVALID_PAYLOAD", "error": "Expected JSON object body."}), 400
     scan_id = (request.headers.get("X-Scan-Id") or data.get("scanId") or "").strip()
 
-    if isinstance(data.get("declarations"), dict):
-        t_norm0 = time.perf_counter()
-        normalized = normalize_extracted_data(data["declarations"])
-        norm_ms = round((time.perf_counter() - t_norm0) * 1000.0, 2)
-        total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-        logger.info("API_OCR_NORMALIZE scanId=%s mode=declarations normMs=%.2f totalMs=%.2f", scan_id or "-", norm_ms, total_ms)
-        return jsonify({"success": True, "mode": "declarations", "normalized": normalized, "timings": {"normalizeMs": norm_ms, "totalMs": total_ms}}), 200
+    try:
+        if isinstance(data.get("declarations"), dict):
+            t_norm0 = time.perf_counter()
+            normalized = normalize_extracted_data(data["declarations"])
+            norm_ms = round((time.perf_counter() - t_norm0) * 1000.0, 2)
+            total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            logger.info("API_OCR_NORMALIZE reqId=%s scanId=%s mode=declarations normMs=%.2f totalMs=%.2f", _get_request_id(), scan_id or "-", norm_ms, total_ms)
+            return jsonify({"success": True, "mode": "declarations", "normalized": normalized, "timings": {"normalizeMs": norm_ms, "totalMs": total_ms}}), 200
 
-    images = data.get("images")
-    if isinstance(images, list) and len(images) > 0:
-        parsed_per_image = []
-        t_parse0 = time.perf_counter()
-        for idx, item in enumerate(images, start=1):
-            raw_text = item.get("raw_text") or ""
-            lines = item.get("lines") or []
-            img_id = item.get("source_image_id") or item.get("imageId") or f"IMG-{idx:02d}"
-            img_type = item.get("source_image_type") or item.get("imageType") or "Front Label"
+        images = data.get("images")
+        if isinstance(images, list) and len(images) > 0:
+            parsed_per_image = []
+            t_parse0 = time.perf_counter()
+            for idx, item in enumerate(images, start=1):
+                if not isinstance(item, dict):
+                    return jsonify({"success": False, "code": "INVALID_PAYLOAD", "error": "Each item in 'images' must be a JSON object."}), 400
+                raw_text = item.get("raw_text") or ""
+                lines = item.get("lines") or []
+                img_id = item.get("source_image_id") or item.get("imageId") or f"IMG-{idx:02d}"
+                img_type = item.get("source_image_type") or item.get("imageType") or "Front Label"
+                parsed = parse_ocr_declarations(
+                    raw_text,
+                    lines=lines,
+                    source_image_id=img_id,
+                    source_image_type=img_type,
+                )
+                parsed_per_image.append(
+                    {
+                        "sourceImageId": img_id,
+                        "sourceImageType": img_type,
+                        "extractedData": parsed,
+                    }
+                )
+            parse_ms = round((time.perf_counter() - t_parse0) * 1000.0, 2)
+            t_fuse0 = time.perf_counter()
+            fused = fuse_multi_image_declarations(parsed_per_image)
+            fusion_ms = round((time.perf_counter() - t_fuse0) * 1000.0, 2)
+            t_norm0 = time.perf_counter()
+            normalized = normalize_extracted_data(fused["unifiedData"])
+            norm_ms = round((time.perf_counter() - t_norm0) * 1000.0, 2)
+            total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            logger.info(
+                "API_OCR_NORMALIZE reqId=%s scanId=%s mode=multi_image images=%s parseMs=%.2f fusionMs=%.2f normMs=%.2f totalMs=%.2f",
+                _get_request_id(),
+                scan_id or "-",
+                len(images),
+                parse_ms,
+                fusion_ms,
+                norm_ms,
+                total_ms,
+            )
+            return (
+                jsonify(
+                    {
+                        "success": True,
+                        "mode": "multi_image",
+                        "normalized": normalized,
+                        "conflicts": fused["conflicts"],
+                        "hasConflicts": fused["hasConflicts"],
+                        "rejectedCandidates": fused["rejectedCandidates"],
+                        "timings": {"parseMs": parse_ms, "fusionMs": fusion_ms, "normalizeMs": norm_ms, "totalMs": total_ms},
+                    }
+                ),
+                200,
+            )
+
+        raw_text = data.get("raw_text")
+        if isinstance(raw_text, str):
             parsed = parse_ocr_declarations(
                 raw_text,
-                lines=lines,
-                source_image_id=img_id,
-                source_image_type=img_type,
+                lines=data.get("lines") or [],
+                source_image_id=data.get("source_image_id") or "IMG-01",
+                source_image_type=data.get("source_image_type") or "Front Label",
             )
-            parsed_per_image.append(
-                {
-                    "sourceImageId": img_id,
-                    "sourceImageType": img_type,
-                    "extractedData": parsed,
-                }
-            )
-        parse_ms = round((time.perf_counter() - t_parse0) * 1000.0, 2)
-        t_fuse0 = time.perf_counter()
-        fused = fuse_multi_image_declarations(parsed_per_image)
-        fusion_ms = round((time.perf_counter() - t_fuse0) * 1000.0, 2)
-        t_norm0 = time.perf_counter()
-        normalized = normalize_extracted_data(fused["unifiedData"])
-        norm_ms = round((time.perf_counter() - t_norm0) * 1000.0, 2)
-        total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-        logger.info(
-            "API_OCR_NORMALIZE scanId=%s mode=multi_image images=%s parseMs=%.2f fusionMs=%.2f normMs=%.2f totalMs=%.2f",
-            scan_id or "-",
-            len(images),
-            parse_ms,
-            fusion_ms,
-            norm_ms,
-            total_ms,
-        )
+            normalized = normalize_extracted_data(parsed)
+            total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            return jsonify({"success": True, "mode": "single_image", "declarations": parsed, "normalized": normalized, "timings": {"totalMs": total_ms}}), 200
+
         return (
-            jsonify(
-                {
-                    "success": True,
-                    "mode": "multi_image",
-                    "normalized": normalized,
-                    "conflicts": fused["conflicts"],
-                    "hasConflicts": fused["hasConflicts"],
-                    "rejectedCandidates": fused["rejectedCandidates"],
-                    "timings": {"parseMs": parse_ms, "fusionMs": fusion_ms, "normalizeMs": norm_ms, "totalMs": total_ms},
-                }
-            ),
-            200,
+            jsonify({"success": False, "error": "Expected 'declarations', 'images', or 'raw_text' in JSON body."}),
+            400,
         )
-
-    raw_text = data.get("raw_text")
-    if isinstance(raw_text, str):
-        parsed = parse_ocr_declarations(
-            raw_text,
-            lines=data.get("lines") or [],
-            source_image_id=data.get("source_image_id") or "IMG-01",
-            source_image_type=data.get("source_image_type") or "Front Label",
-        )
-        normalized = normalize_extracted_data(parsed)
-        total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-        return jsonify({"success": True, "mode": "single_image", "declarations": parsed, "normalized": normalized, "timings": {"totalMs": total_ms}}), 200
-
-    return (
-        jsonify({"success": False, "error": "Expected 'declarations', 'images', or 'raw_text' in JSON body."}),
-        400,
-    )
+    except Exception:
+        return _internal_error_response("ocr_normalize", scan_id=scan_id)
 
 
 @app.post("/compliance/evaluate")
 @require_auth
+@rate_limit("compliance_evaluate", max_requests=60, window_seconds=60)
 def compliance_evaluate():
     data = request.get_json(silent=True) or {}
+    if not isinstance(data, dict):
+        return jsonify({"success": False, "code": "INVALID_PAYLOAD", "error": "Expected JSON object body."}), 400
     declarations = data.get("declarations") or data.get("normalized") or data.get("extractedData")
     if not isinstance(declarations, dict):
         return (
@@ -603,13 +703,16 @@ def compliance_evaluate():
     rule_set_version = data.get("ruleSetVersion") or RULE_SET_VERSION
     image_quality_context = data.get("imageQualityContext")
 
-    result = evaluate_compliance(
-        declarations,
-        category,
-        rule_set_version=rule_set_version,
-        image_quality_context=image_quality_context,
-    )
-    return jsonify(result), 200
+    try:
+        result = evaluate_compliance(
+            declarations,
+            category,
+            rule_set_version=rule_set_version,
+            image_quality_context=image_quality_context,
+        )
+        return jsonify(result), 200
+    except Exception:
+        return _internal_error_response("compliance_evaluate")
 
 
 @app.post("/api/inspections")
@@ -649,20 +752,41 @@ def create_inspection():
         "userRole": auth_user["role"],
     }
 
-    # If client requests evaluate=True or didn't supply assessment yet, run Python compliance engine directly
-    if not payload.get("assessment") and isinstance(payload.get("declarations"), dict):
+    # Always compute authoritative compliance results from submitted declarations.
+    # The client may supply stable identifiers but never the stored score or status.
+    declarations = payload.get("declarations")
+    supplied_assessment = payload.get("assessment")
+    if not isinstance(declarations, dict):
+        return jsonify({"success": False, "error": "Expected a declarations object."}), 400
+    if supplied_assessment is not None and (
+        not isinstance(supplied_assessment, dict) or not supplied_assessment.get("overallStatus")
+    ):
+        return jsonify({"success": False, "error": "Invalid supplied assessment metadata."}), 400
+    try:
         scan_obj = payload.get("scan") if isinstance(payload.get("scan"), dict) else {}
         category = scan_obj.get("category") or payload.get("category") or "GENERAL_PACKAGED"
-        payload["assessment"] = evaluate_compliance(
-            payload["declarations"],
-            category,
-            rule_set_version=payload.get("ruleSetVersion") or RULE_SET_VERSION,
-            image_quality_context=payload.get("imageQualityContext"),
+        # Re-parse values on the server instead of trusting client-supplied parsedDetails.
+        for field in declarations.values():
+            if isinstance(field, dict):
+                field.pop("parsedDetails", None)
+                if field.get("conflictDetected") and not (field.get("manualOverride") or field.get("isManualEdit")):
+                    field["manualVerificationRequired"] = True
+        computed = evaluate_compliance(declarations, category, rule_set_version=RULE_SET_VERSION,
+            image_quality_context=payload.get("imageQualityContext"))
+        requested_id = (supplied_assessment or {}).get("assessmentId")
+        if requested_id:
+            computed["assessmentId"] = requested_id
+        payload["assessment"] = computed
+        scan_obj["normalizedData"] = computed["normalizedData"]
+        payload["scan"] = scan_obj
+        saved = save_complete_inspection(
+            payload,
+            uploaded_files=uploaded_files,
+            owner_scope_uid=_owner_scope_uid(),
         )
-
-    try:
-        saved = save_complete_inspection(payload, uploaded_files=uploaded_files)
         return jsonify({"success": True, **saved}), 201
+    except UnauthorizedRecordError:
+        return _forbidden_record_response()
     except DuplicateInspectionError as exc:
         return (
             jsonify(
@@ -683,6 +807,99 @@ def create_inspection():
         return jsonify({"success": False, "code": "PERSISTENCE_ERROR", "error": "Failed to persist inspection."}), 500
 
 
+def _owner_scope_uid() -> str | None:
+    user = g.current_user
+    if user.get("role") in ("ADMIN", "SUPERVISOR"):
+        return None
+    return str(user.get("uid") or "")
+
+
+def _is_forbidden_record(owner_uid: str | None) -> bool:
+    scope_uid = _owner_scope_uid()
+    if scope_uid is None:
+        return False
+    return str(owner_uid or "") != scope_uid
+
+
+def _forbidden_record_response() -> tuple[Response, int]:
+    return (
+        jsonify(
+            {
+                "success": False,
+                "code": "FORBIDDEN",
+                "error": "You do not have permission to access this record.",
+                "requestId": _get_request_id(),
+            }
+        ),
+        403,
+    )
+
+
+def _db_unavailable_response(message: str) -> tuple[Response, int]:
+    return (
+        jsonify(
+            {
+                "success": False,
+                "code": "DATABASE_UNAVAILABLE",
+                "error": message,
+                "requestId": _get_request_id(),
+            }
+        ),
+        503,
+    )
+
+
+@app.get("/api/dashboard")
+@require_auth
+def get_dashboard_data():
+    try:
+        data = get_dashboard_summary(user_id=_owner_scope_uid())
+        data["followupCounts"] = followup_counts(_owner_scope_uid())
+    except Exception:
+        logger.exception("Failed to load dashboard analytics from SQLite reqId=%s", _get_request_id())
+        return _db_unavailable_response("Unable to load dashboard analytics from the database.")
+    return jsonify({"success": True, **data}), 200
+
+
+@app.get("/api/products")
+@require_auth
+def get_products_list():
+    search = request.args.get("search", "")
+    category = request.args.get("category", "ALL")
+    status = request.args.get("status", "ALL")
+    try:
+        limit = int(request.args.get("limit", "200"))
+    except ValueError:
+        limit = 200
+    try:
+        items = list_products(
+            search=search,
+            category=category,
+            status=status,
+            user_id=_owner_scope_uid(),
+            limit=limit,
+        )
+    except Exception:
+        logger.exception("Failed to list products from SQLite reqId=%s", _get_request_id())
+        return _db_unavailable_response("Unable to retrieve product catalog from the database.")
+    return jsonify({"success": True, "products": items, "count": len(items)}), 200
+
+
+@app.get("/api/products/<product_id>")
+@require_auth
+def get_product_details_endpoint(product_id: str):
+    try:
+        detail, denied = get_product_detail(product_id, user_id=_owner_scope_uid())
+    except Exception:
+        logger.exception("Failed to load product detail from SQLite reqId=%s", _get_request_id())
+        return _db_unavailable_response("Unable to retrieve product details from the database.")
+    if denied:
+        return _forbidden_record_response()
+    if detail is None:
+        return jsonify({"success": False, "code": "NOT_FOUND", "error": f"Product '{product_id}' not found."}), 404
+    return jsonify({"success": True, **detail}), 200
+
+
 @app.get("/api/inspections")
 @require_auth
 def get_inspections_list():
@@ -694,19 +911,16 @@ def get_inspections_list():
     except ValueError:
         limit = 200
     try:
-        items = list_inspections(search=search, category=category, status=status, limit=limit)
-    except Exception:
-        logger.exception("Failed to list inspections from SQLite")
-        return (
-            jsonify(
-                {
-                    "success": False,
-                    "code": "DATABASE_UNAVAILABLE",
-                    "error": "Unable to retrieve inspection history from the database.",
-                }
-            ),
-            503,
+        items = list_inspections(
+            search=search,
+            category=category,
+            status=status,
+            user_id=_owner_scope_uid(),
+            limit=limit,
         )
+    except Exception:
+        logger.exception("Failed to list inspections from SQLite reqId=%s", _get_request_id())
+        return _db_unavailable_response("Unable to retrieve inspection history from the database.")
     return jsonify({"success": True, "inspections": items, "count": len(items)}), 200
 
 
@@ -716,20 +930,53 @@ def get_inspection_detail(target_id: str):
     try:
         item = get_inspection(target_id)
     except Exception:
-        logger.exception("Failed to load inspection detail from SQLite")
-        return (
-            jsonify(
-                {
-                    "success": False,
-                    "code": "DATABASE_UNAVAILABLE",
-                    "error": "Unable to retrieve inspection details from the database.",
-                }
-            ),
-            503,
-        )
+        logger.exception("Failed to load inspection detail from SQLite reqId=%s", _get_request_id())
+        return _db_unavailable_response("Unable to retrieve inspection details from the database.")
     if item is None:
         return jsonify({"success": False, "code": "NOT_FOUND", "error": f"Inspection '{target_id}' not found."}), 404
+    if _is_forbidden_record((item.get("scan") or {}).get("scannedById")):
+        return _forbidden_record_response()
     return jsonify({"success": True, **item}), 200
+
+
+@app.patch("/api/inspections/<target_id>/declarations")
+@require_auth
+@rate_limit("patch_declarations", max_requests=60, window_seconds=60)
+def patch_inspection_declarations(target_id: str):
+    body = request.get_json(silent=True) or {}
+    if not isinstance(body, dict) or not isinstance(body.get("declarations"), dict):
+        return jsonify({"success": False, "code": "INVALID_PAYLOAD", "error": "Expected 'declarations' object in JSON body."}), 400
+
+    try:
+        existing = get_inspection(target_id)
+    except Exception:
+        logger.exception("Failed to verify inspection ownership reqId=%s", _get_request_id())
+        return _db_unavailable_response("Unable to update inspection declarations right now.")
+
+    if existing is None:
+        return jsonify({"success": False, "code": "NOT_FOUND", "error": f"Inspection '{target_id}' not found."}), 404
+    if _is_forbidden_record((existing.get("scan") or {}).get("scannedById")):
+        return _forbidden_record_response()
+
+    auth_user = g.current_user
+    actor = {
+        "userId": auth_user["uid"],
+        "userName": auth_user["displayName"],
+        "userRole": auth_user["role"],
+    }
+    try:
+        updated = update_inspection_declarations(
+            target_id,
+            body["declarations"],
+            actor=actor,
+            category=body.get("category"),
+        )
+    except Exception:
+        return _internal_error_response("patch_inspection_declarations", scan_id=existing["scan"]["scanId"])
+
+    if updated is None:
+        return jsonify({"success": False, "code": "NOT_FOUND", "error": f"Inspection '{target_id}' not found."}), 404
+    return jsonify({"success": True, **updated}), 200
 
 
 @app.get("/api/images/<image_id>")
@@ -737,8 +984,148 @@ def get_inspection_detail(target_id: str):
 def serve_persisted_image(image_id: str):
     record = get_image_record(image_id)
     if record is None:
-        return jsonify({"success": False, "error": f"Image '{image_id}' not found."}), 404
+        return jsonify({"success": False, "code": "NOT_FOUND", "error": f"Image '{image_id}' not found."}), 404
+    if _is_forbidden_record(record.get("ownerUserId")):
+        return _forbidden_record_response()
     return send_file(record["filePath"], mimetype=record["mimeType"], download_name=record["fileName"])
+
+
+def _authorized_inspection(target_id):
+    detail = get_inspection(target_id)
+    if detail is None:
+        return None, (jsonify({"success": False, "code": "NOT_FOUND", "error": "Inspection not found."}), 404)
+    if _is_forbidden_record(detail["scan"].get("scannedById")):
+        return None, _forbidden_record_response()
+    return detail, None
+
+
+@app.get("/api/inspections/<target_id>/readability")
+@require_auth
+@rate_limit("readability", max_requests=20, window_seconds=60)
+def inspection_readability(target_id):
+    detail, error = _authorized_inspection(target_id)
+    if error: return error
+    return jsonify({"success": True, **analyze_readability(detail)})
+
+
+@app.put("/api/inspections/<target_id>/calibration")
+@require_auth
+@rate_limit("calibration", max_requests=20, window_seconds=60)
+def save_inspection_calibration(target_id):
+    detail, error = _authorized_inspection(target_id)
+    if error: return error
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"success": False, "error": "Expected a JSON object."}), 400
+    try:
+        set_calibration(detail, g.current_user, body.get("imageId"), body.get("referencePixels"), body.get("referenceMm"))
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+    return jsonify({"success": True, **analyze_readability(detail)})
+
+
+@app.get("/api/inspections/<target_id>/followup")
+@require_auth
+def get_inspection_followup(target_id):
+    detail, error = _authorized_inspection(target_id)
+    if error: return error
+    return jsonify({"success": True, "followup": followup_for(detail["scan"]["scanId"])})
+
+
+@app.patch("/api/inspections/<target_id>/followup")
+@require_auth
+@rate_limit("followup", max_requests=30, window_seconds=60)
+def patch_inspection_followup(target_id):
+    detail, error = _authorized_inspection(target_id)
+    if error: return error
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({"success": False, "error": "Expected a JSON object."}), 400
+    try:
+        result = update_followup(detail, g.current_user, body.get("status"), body.get("remarks"))
+    except PermissionError as exc:
+        return jsonify({"success": False, "code": "FORBIDDEN", "error": str(exc)}), 403
+    except ValueError as exc:
+        return jsonify({"success": False, "error": str(exc)}), 400
+    return jsonify({"success": True, "followup": result})
+
+
+@app.post("/api/inspections/<target_id>/export/<fmt>")
+@require_auth
+@rate_limit("editable_report", max_requests=15, window_seconds=60)
+def export_editable_inspection(target_id, fmt):
+    if fmt not in {"docx", "xlsx"}:
+        return jsonify({"success": False, "error": "Unsupported export format."}), 400
+    detail, error = _authorized_inspection(target_id)
+    if error: return error
+    if not detail.get("assessment"):
+        return jsonify({"success": False, "error": "Complete the assessment first."}), 400
+    try:
+        document = build_editable_report(detail, fmt)
+        user = g.current_user
+        sid = detail["scan"]["scanId"]
+        create_report_record({"scanId": sid, "title": f"{fmt.upper()} screening report - {sid}", "format": fmt},
+            actor={"userId": user["uid"], "userName": user["displayName"], "userRole": user["role"]})
+        mime = ("application/vnd.openxmlformats-officedocument.wordprocessingml.document" if fmt == "docx"
+                else "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", sid)
+        response = send_file(document, mimetype=mime, as_attachment=True,
+                             download_name=f"NetQCheck_{safe_id}.{fmt}")
+        response.headers["Cache-Control"] = "no-store"
+        return response
+    except Exception:
+        return _internal_error_response("editable_export", scan_id=detail["scan"]["scanId"])
+
+
+@app.get("/api/reports")
+@require_auth
+def get_reports_list():
+    search = request.args.get("search", "")
+    category = request.args.get("category", "ALL")
+    status = request.args.get("status", "ALL")
+    try:
+        limit = int(request.args.get("limit", "200"))
+    except ValueError:
+        limit = 200
+    try:
+        data = list_reports(
+            search=search,
+            category=category,
+            status=status,
+            user_id=_owner_scope_uid(),
+            limit=limit,
+        )
+    except Exception:
+        logger.exception("Failed to list reports from SQLite reqId=%s", _get_request_id())
+        return _db_unavailable_response("Unable to retrieve reports from the database.")
+    return jsonify({"success": True, **data}), 200
+
+
+@app.post("/api/reports")
+@require_auth
+@rate_limit("create_report", max_requests=60, window_seconds=60)
+def create_report():
+    body = request.get_json(silent=True) or {}
+    if not isinstance(body, dict):
+        return jsonify({"success": False, "code": "INVALID_PAYLOAD", "error": "Expected JSON object body."}), 400
+    auth_user = g.current_user
+    actor = {
+        "userId": auth_user["uid"],
+        "userName": auth_user["displayName"],
+        "userRole": auth_user["role"],
+    }
+    try:
+        report, denied = create_report_record(body, actor=actor)
+    except PersistenceValidationError as exc:
+        return jsonify({"success": False, "code": "VALIDATION_ERROR", "error": str(exc)}), 400
+    except Exception:
+        return _internal_error_response("create_report")
+
+    if denied:
+        return _forbidden_record_response()
+    if report is None:
+        return jsonify({"success": False, "code": "NOT_FOUND", "error": "Target inspection or assessment not found."}), 404
+    return jsonify({"success": True, "report": report}), 201
 
 
 @app.get("/api/audit-logs")
@@ -751,12 +1138,17 @@ def get_audit_logs_list():
         limit = int(request.args.get("limit", "200"))
     except ValueError:
         limit = 200
-    logs = list_audit_logs(action=action, entity_type=entity_type, search=search, limit=limit)
+    try:
+        logs = list_audit_logs(action=action, entity_type=entity_type, search=search, limit=limit)
+    except Exception:
+        logger.exception("Failed to list audit logs from SQLite reqId=%s", _get_request_id())
+        return _db_unavailable_response("Unable to retrieve audit logs from the database.")
     return jsonify({"success": True, "logs": logs, "count": len(logs)}), 200
 
 
 @app.post("/api/migration/localstorage")
 @require_roles("SUPERVISOR", "ADMIN")
+@rate_limit("migration_localstorage", max_requests=10, window_seconds=60)
 def migrate_localstorage():
     payload = request.get_json(silent=True) or {}
     if not isinstance(payload, dict):
@@ -791,8 +1183,7 @@ def handle_payload_too_large(_exc):
 
 @app.errorhandler(500)
 def handle_internal_error(_exc):
-    logger.exception("Unhandled Flask internal error")
-    return jsonify({"success": False, "code": "INTERNAL_ERROR", "error": "Internal server error."}), 500
+    return _internal_error_response("unhandled")
 
 
 def _is_api_path(path: str) -> bool:

@@ -488,7 +488,7 @@ def validate_role_transition(base_role: str, target_role: str) -> tuple[bool, Op
 
 def authenticate_with_password(db: DatabaseManager, email: str, password: str) -> Optional[Dict[str, Any]]:
     clean_email = (email or "").strip().lower()
-    if not clean_email or not password:
+    if not clean_email or len(clean_email) > 254 or not password or len(password) > 128:
         return None
     conn = db.connect()
     try:
@@ -539,12 +539,14 @@ def register_inspector_account(
     display_name: Optional[str] = None,
 ) -> tuple[Optional[Dict[str, Any]], Optional[str], int]:
     clean_email = (email or "").strip().lower()
-    if not clean_email or "@" not in clean_email:
+    if not clean_email or "@" not in clean_email or len(clean_email) > 254:
         return None, "Please enter a valid email address.", 400
-    if not password or len(password) < 6:
+    if not password or not password.strip() or len(password) < 6:
         return None, "Password must be at least 6 characters.", 400
+    if len(password) > 128:
+        return None, "Password must not exceed 128 characters.", 400
 
-    clean_name = (display_name or clean_email.split("@")[0].replace(".", " ")).strip()
+    clean_name = (display_name or clean_email.split("@")[0].replace(".", " ")).strip()[:120]
     if not clean_name:
         clean_name = "Inspector"
 

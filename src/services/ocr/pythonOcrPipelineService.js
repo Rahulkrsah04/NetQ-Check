@@ -34,7 +34,7 @@ async function fetchJsonOrThrow(url, options, fallbackMsg, signal) {
   let payload = null;
   try {
     payload = await response.json();
-  } catch (_) {
+  } catch {
     payload = null;
   }
 

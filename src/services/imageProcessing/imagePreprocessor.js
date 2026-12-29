@@ -365,7 +365,7 @@ export async function preprocessImage(originalImage, options = {}) {
       const image = new Image();
       image.crossOrigin = 'anonymous';
       image.onload = () => resolve(image);
-      image.onerror = (e) => reject(new Error('Failed to load image in Canvas preprocessor'));
+      image.onerror = () => reject(new Error('Failed to load image in Canvas preprocessor'));
       image.src = sourceUrl;
     });
 
@@ -452,7 +452,7 @@ export async function preprocessImage(originalImage, options = {}) {
   } catch (err) {
     console.warn('Image preprocessing fallback triggered:', err.message);
     if (tempUrlCreated && sourceUrl) {
-      try { URL.revokeObjectURL(sourceUrl); } catch (_) {}
+      try { URL.revokeObjectURL(sourceUrl); } catch { /* best-effort cleanup; failure is non-fatal */ }
     }
 
     // Graceful fallback to original image: scanning NEVER stops
@@ -695,7 +695,7 @@ async function loadImageIntoCanvasSource(imageInput) {
     return img;
   } finally {
     if (tempUrlCreated && sourceUrl) {
-      try { URL.revokeObjectURL(sourceUrl); } catch (_) {}
+      try { URL.revokeObjectURL(sourceUrl); } catch { /* best-effort cleanup; failure is non-fatal */ }
     }
   }
 }

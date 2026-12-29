@@ -23,7 +23,7 @@ if (typeof sessionStorage === 'undefined' || sessionStorage === null) {
 
 import { runPhase4TestSuite } from '../src/services/__tests__/phase4.test.js';
 
-runPhase4TestSuite().then(({ passed, failed }) => {
+runPhase4TestSuite().then(({  failed }) => {
   if (failed > 0) {
     process.exit(1);
   } else {

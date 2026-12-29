@@ -102,7 +102,7 @@ export async function getSharedOcrWorker() {
     if (workerEpoch !== initEpoch) {
       try {
         await worker?.terminate?.();
-      } catch (_) {}
+      } catch { /* best-effort cleanup; failure is non-fatal */ }
       return getSharedOcrWorker();
     }
 
@@ -141,7 +141,7 @@ export async function resetSharedOcrWorker(expectedWorker = null, expectedEpoch 
   if (workerToTerminate) {
     try {
       await workerToTerminate.terminate();
-    } catch (_) {}
+    } catch { /* best-effort cleanup; failure is non-fatal */ }
   }
 }
 
@@ -229,7 +229,7 @@ function scoreFieldCandidate(fieldKey, candidate) {
     score += Math.min(val.length, 100) * 0.25;
   } else if (fieldKey === 'consumerCare') {
     if (val.includes('|')) score += 30;
-    if (/1[89]00[\s\-]?\d{3,4}[\s\-]?\d{3,4}/.test(val)) score += 20;
+    if (/1[89]00[\s-]?\d{3,4}[\s-]?\d{3,4}/.test(val)) score += 20;
     if (/@/.test(val)) score += 15;
     score += Math.min(val.length, 60) * 0.15;
   } else if (fieldKey === 'productName') {
@@ -390,7 +390,7 @@ async function recognizeTarget(workerOrProvider, target, signal = null) {
       throw err;
     } finally {
       if (createdUrl && imageUrl) {
-        try { URL.revokeObjectURL(imageUrl); } catch (_) {}
+        try { URL.revokeObjectURL(imageUrl); } catch { /* best-effort cleanup; failure is non-fatal */ }
       }
     }
   };
@@ -894,7 +894,7 @@ class RealImageOCRService {
                 img.onerror = () => resolve();
                 img.src = imageUrl;
               });
-            } catch (_) {}
+            } catch { /* best-effort cleanup; failure is non-fatal */ }
           }
           throwIfAborted(signal);
           const singleDimValid =

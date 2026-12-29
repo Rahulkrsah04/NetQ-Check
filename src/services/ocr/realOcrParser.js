@@ -51,11 +51,11 @@ export function safeContextualClean(rawText) {
   return rawText
     .replace(/\r\n/g, '\n')
     // Safe context: M.R.P. followed by optional separator and lowercase 'l' before digits
-    .replace(/(m\.?r\.?p\.?\s*[:\-]?\s*(?:rs\.?|₹|inr)?\s*)l(\d+)/gi, (match, p1, p2) => `${p1}1${p2}`)
+    .replace(/(m\.?r\.?p\.?\s*[:-]?\s*(?:rs\.?|₹|inr)?\s*)l(\d+)/gi, (match, p1, p2) => `${p1}1${p2}`)
     // Safe context: M.R.P. decimal comma confusion like "32,00" (2 trailing digits) -> "32.00"
     .replace(/((?:m\.?\s*r\.?\s*p\.?|m\.?\s*a\.?\s*p\.?|maximum\s*retail\s*price)[^\n]{0,30}?\b\d+),(\d{2})\b/gi, (match, p1, p2) => `${p1}.${p2}`)
     // Safe context: Net Qty / Wt followed by optional separator and 'O' instead of 0
-    .replace(/(net\s*(?:qty|quantity|wt|weight|vol|volume)\s*[:\-]?\s*)O(\d+)/gi, (match, p1, p2) => `${p1}0${p2}`);
+    .replace(/(net\s*(?:qty|quantity|wt|weight|vol|volume)\s*[:-]?\s*)O(\d+)/gi, (match, p1, p2) => `${p1}0${p2}`);
 }
 
 const VALID_SHORT_BRAND_REGEX = /^[A-Z0-9][A-Z0-9&]{1,3}$/;
@@ -102,7 +102,7 @@ export function assessDeclarationValueQuality(fieldKey, value, confidence = 0) {
   }
 
   if (fieldKey === 'manufactureDate' || fieldKey === 'expiryDate') {
-    const numericDate = str.match(/^(\d{2})[\/.\-](\d{2,4})(?:[\/.\-](\d{2,4}))?$/);
+    const numericDate = str.match(/^(\d{2})[/.-](\d{2,4})(?:[/.-](\d{2,4}))?$/);
     if (numericDate) {
       const first = parseInt(numericDate[1], 10);
       const second = parseInt(numericDate[2], 10);
@@ -112,7 +112,7 @@ export function assessDeclarationValueQuality(fieldKey, value, confidence = 0) {
         return { isValid: false, needsReview: false, reason: 'invalid_calendar_date' };
       }
     } else if (
-      !/^(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s*[\/\-\s]?\s*\d{2,4}$/i.test(str) &&
+      !/^(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s*[/\-\s]?\s*\d{2,4}$/i.test(str) &&
       !/^\d+\s*(?:months?|days?|years?)/i.test(str)
     ) {
       return { isValid: false, needsReview: false, reason: 'malformed_date_format' };
@@ -135,6 +135,15 @@ export function assessDeclarationValueQuality(fieldKey, value, confidence = 0) {
     return { isValid: true, needsReview, reason: null };
   }
 
+  if (fieldKey === 'batchNumber') {
+    const hasAlnum = /[a-zA-Z0-9]{2,}/.test(str);
+    return {
+      isValid: hasAlnum,
+      needsReview: hasAlnum && Number(confidence || 0) > 0 && Number(confidence || 0) < 0.75,
+      reason: hasAlnum ? null : 'insufficient_batch_content',
+    };
+  }
+
   // Consumer care is valid if it contains an email or >= 7-digit phone number
   if (fieldKey === 'consumerCare') {
     const hasEmail = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i.test(str);
@@ -145,7 +154,9 @@ export function assessDeclarationValueQuality(fieldKey, value, confidence = 0) {
   }
 
   const nonSpace = str.replace(/\s+/g, '');
+  // eslint-disable-next-line no-misleading-character-class -- count Devanagari code points including combining marks for OCR noise screening.
   const alnumCount = (nonSpace.match(/[a-zA-Z0-9\u0900-\u097F]/g) || []).length;
+  // eslint-disable-next-line no-misleading-character-class -- count Devanagari code points including combining marks for OCR noise screening.
   const alphaCount = (nonSpace.match(/[a-zA-Z\u0900-\u097F]/g) || []).length;
   const alnumRatio = nonSpace.length > 0 ? alnumCount / nonSpace.length : 0;
 
@@ -155,6 +166,7 @@ export function assessDeclarationValueQuality(fieldKey, value, confidence = 0) {
   }
 
   const tokens = str.split(/\s+/).filter(Boolean);
+  // eslint-disable-next-line no-misleading-character-class -- count Devanagari code points including combining marks for OCR noise screening.
   const symbolTokens = tokens.filter((t) => t.replace(/[a-zA-Z0-9\u0900-\u097F]/g, '').length >= t.length);
   if (tokens.length >= 2 && symbolTokens.length / tokens.length >= 0.30) {
     return { isValid: false, needsReview: false, reason: 'excessive_symbol_tokens' };
@@ -191,6 +203,7 @@ export function assessDeclarationValueQuality(fieldKey, value, confidence = 0) {
   }
 
   // Manufacturer fallback check
+  // eslint-disable-next-line no-misleading-character-class -- count Devanagari code points including combining marks for OCR noise screening.
   const words = str.match(/[a-zA-Z\u0900-\u097F]{3,}/g) || [];
   if (words.length < 2) {
     return { isValid: false, needsReview: false, reason: 'insufficient_words' };
@@ -224,14 +237,14 @@ export function extractMRP(text) {
   // 1. Strict Physical Package MRP regex (requires packaging context)
   // 1. Strict Physical Package MRP regex (requires packaging context)
   // Handles optional "(Incl. of all taxes)" between MRP and amount, spaced "M R P", and common OCR currency glyphs (₹, ¥, ?, Z, 2 before X.XX)
-  const packageMrpRegex = /(?:m\.?\s*r\.?\s*p\.?|maximum\s*retail\s*price|max\.?\s*retail\s*price)(?:\s*\(?\s*(?:incl\.?|inclusive)\s*(?:of\s*)?(?:all\s*|al\s*)?tax(?:es|e|s)?\s*\)?)?\s*[:\-;|]?\s*(?:\b(?:rs\.?|inr|re\.?)|₹|[?*=¥£€]|(?:[zZ2]\s+(?=\d+\.\d{2})))?\s*([\d,]+(?:\.\d{1,2})?)(?!\d|\s*(?:%|percent|off))\b(?:\s*\/\-)?(?:\s*\(?(?:incl\.?|inclusive)\s*(?:of\s*)?(?:all\s*|al\s*)?tax(?:es|e|s)?\)?)?/i;
+  const packageMrpRegex = /(?:m\.?\s*r\.?\s*p\.?|maximum\s*retail\s*price|max\.?\s*retail\s*price)(?:\s*\(?\s*(?:incl\.?|inclusive)\s*(?:of\s*)?(?:all\s*|al\s*)?tax(?:es|e|s)?\s*\)?)?\s*[:\-;|]?\s*(?:\b(?:rs\.?|inr|re\.?)|₹|[?*=¥£€]|(?:[zZ2]\s+(?=\d+\.\d{2})))?\s*([\d,]+(?:\.\d{1,2})?)(?!\d|\s*(?:%|percent|off))\b(?:\s*\/-)?(?:\s*\(?(?:incl\.?|inclusive)\s*(?:of\s*)?(?:all\s*|al\s*)?tax(?:es|e|s)?\)?)?/i;
 
   // OCR variant where "MRP" was read as "MAP" or "MRF" AND paired with tax inclusion clause or explicit currency glyph
-  const ocrMrpVariantRegex = /\b(?:m\.?\s*a\.?\s*p\.?|m\.?\s*r\.?\s*f\.?)\s*[:\-;|]?\s*(?:\b(?:rs\.?|inr|re\.?)|₹|[?*=¥£€zZ]|(?:2\s+(?=\d+\.\d{2})))\s*([\d,]+(?:\.\d{1,2})?)(?!\d|\s*(?:%|percent|off))\b(?:\s*\/\-)?(?:\s*\(?(?:incl\.?|inclusive)\s*(?:of\s*)?(?:al[l]?\s*)?(?:tax(?:es|e|s)?|tas[e]?|es)\)?)?/i;
+  const ocrMrpVariantRegex = /\b(?:m\.?\s*a\.?\s*p\.?|m\.?\s*r\.?\s*f\.?)\s*[:\-;|]?\s*(?:\b(?:rs\.?|inr|re\.?)|₹|[?*=¥£€zZ]|(?:2\s+(?=\d+\.\d{2})))\s*([\d,]+(?:\.\d{1,2})?)(?!\d|\s*(?:%|percent|off))\b(?:\s*\/-)?(?:\s*\(?(?:incl\.?|inclusive)\s*(?:of\s*)?(?:al[l]?\s*)?(?:tax(?:es|e|s)?|tas[e]?|es)\)?)?/i;
 
   // Also check for "Inclusive of all taxes" trailing clause or trailing "(MRP)" which confirms printed package price
-  const taxClauseRegex = /(?:\b(?:rs\.?|inr)|₹|[?*=¥£€zZ])\s*([\d,]+(?:\.\d{1,2})?)(?!\d|\s*(?:%|percent|off))\b\s*(?:\/\-)?\s*\(?(?:incl\.?|inclusive)\s*(?:of\s*)?(?:al[l]?\s*)?(?:tax(?:es|e|s)?|tas[e]?|es)\)?/i;
-  const trailingMrpRegex = /(?:\b(?:rs\.?|inr)|₹)\s*([\d,]+(?:\.\d{1,2})?)(?!\d|\s*(?:%|percent|off))\b\s*(?:\/\-)?\s*\(?\s*(?:m\.?\s*r\.?\s*p\.?|maximum\s*retail\s*price)\s*\)?/i;
+  const taxClauseRegex = /(?:\b(?:rs\.?|inr)|₹|[?*=¥£€zZ])\s*([\d,]+(?:\.\d{1,2})?)(?!\d|\s*(?:%|percent|off))\b\s*(?:\/-)?\s*\(?(?:incl\.?|inclusive)\s*(?:of\s*)?(?:al[l]?\s*)?(?:tax(?:es|e|s)?|tas[e]?|es)\)?/i;
+  const trailingMrpRegex = /(?:\b(?:rs\.?|inr)|₹)\s*([\d,]+(?:\.\d{1,2})?)(?!\d|\s*(?:%|percent|off))\b\s*(?:\/-)?\s*\(?\s*(?:m\.?\s*r\.?\s*p\.?|maximum\s*retail\s*price)\s*\)?/i;
 
   let packageMRP = null;
   let onlineSellingPrice = null;
@@ -260,8 +273,8 @@ export function extractMRP(text) {
         return null;
       }
       const lineNoUsp = stripInlineUsp(candidateLine);
-      const explicitMatch = lineNoUsp.match(/(?:\b(?:rs\.?|inr|re\.?)|₹)\s*([\d,]+(?:\.\d{1,2})?)(?!\d|\s*(?:%|percent|off))\b(?:\s*\/\-)?/i);
-      const fallbackMatch = explicitMatch ? null : lineNoUsp.match(/^\s*([\d,]+(?:\.\d{1,2})?)(?!\d|\s*(?:%|percent|off))\b(?:\s*\/\-)?$/i);
+      const explicitMatch = lineNoUsp.match(/(?:\b(?:rs\.?|inr|re\.?)|₹)\s*([\d,]+(?:\.\d{1,2})?)(?!\d|\s*(?:%|percent|off))\b(?:\s*\/-)?/i);
+      const fallbackMatch = explicitMatch ? null : lineNoUsp.match(/^\s*([\d,]+(?:\.\d{1,2})?)(?!\d|\s*(?:%|percent|off))\b(?:\s*\/-)?$/i);
       const priceMatch = explicitMatch || fallbackMatch;
       if (!priceMatch || !priceMatch[1]) return null;
 
@@ -446,7 +459,7 @@ export function extractNetQuantity(text) {
     if (u === 'ml') return 'ml';
     if (u === 'kg') return 'kg';
     if (u === 'mg') return 'mg';
-    if (['pcs', 'pc', 'pieces', 'nos', 'units', 'unit'].includes(u)) return 'pcs';
+    if (['pcs', 'pc', 'pieces', 'nos', 'units', 'unit', 'n'].includes(u)) return 'pcs';
     return u;
   };
 
@@ -454,8 +467,9 @@ export function extractNetQuantity(text) {
   const boundary = '(?=[℮e]|[^a-z0-9-]|-(?!\\d)|$)';
 
   // 1. Prioritize explicitly labeled Net Quantity / Weight / Volume lines
+  const labeledUnitPattern = '(kg|g|gm|gms|gram|grams|ml|l|ltr|ltrs|litre|liter|litres|liters|mg|pcs|pc|pieces|nos|units|unit|n)';
   const labeledQtyRegex = new RegExp(
-    `(?:net\\s*(?:qty|quantity|wt\\.?|weight|vol\\.?|volume|content\\.?)|n\\.?\\s*w\\.?|quantity|weight|volume|qty)[:\\-\\.\\|]?\\s*(\\d+(?:\\.\\d+)?)\\s*${unitPattern}${boundary}`,
+    `(?:net\\s*(?:qty|quantity|wt\\.?|weight|vol\\.?|volume|content\\.?)|n\\.?\\s*w\\.?|quantity|weight|volume|qty)[:\\-\\.\\|]?\\s*(\\d+(?:\\.\\d+)?)\\s*${labeledUnitPattern}${boundary}`,
     'i'
   );
   const labeledMatch = cleanedText.match(labeledQtyRegex);
@@ -492,7 +506,7 @@ export function extractNetQuantity(text) {
 
   // Standalone quantity numbers without 'Net Qty' prefix require packaging context
   // or a direct clean quantity declaration input so wall/desk noise is not falsely extracted
-  const isDirectQuantityDeclaration = /^\s*(?:\b(?:net|qty|quantity|wt|volume)|[n\.\s]*w[\.\s]*)?[:\-\.]?\s*\d+(?:\.\d+)?\s*[a-zA-Z℮e\s\.\,\/\(\)\-]+\s*$/i.test(cleanedText);
+  const isDirectQuantityDeclaration = /^\s*(?:\b(?:net|qty|quantity|wt|volume)|[n.\s]*w[.\s]*)?[:\-.]?\s*\d+(?:\.\d+)?\s*[a-zA-Z℮e\s.,/()-]+\s*$/i.test(cleanedText);
   const hasPackagingContext = isDirectQuantityDeclaration || /\b(?:net\s*(?:qty|quantity|wt|weight|vol|volume|content)|m\.?\s*r\.?\s*p|maximum\s*retail|pkg|pack|packaging|mfg|best\s*before|use\s*by|fssai|salt|rice|oil|soap|sugar|atta|flour|tea|coffee|biscuit|soya|chunks)\b/i.test(cleanedText);
 
   if (hasPackagingContext) {
@@ -551,9 +565,9 @@ export function extractManufacturer(text) {
     return { value: null, originalValue: null, confidence: 0 };
   }
 
-  const mfgRegex = /(?:(?:manufactured|mfd\.?|mfg\.?|marketed|mktd\.?|mkt\.?|packed|pkd\.?|imported|distributed|bottled|blended)(?:\s*(?:&|and|\/|,)\s*(?:manufactured|mfd\.?|mfg\.?|marketed|mktd\.?|mkt\.?|packed|pkd\.?|imported|distributed|bottled|blended))*\s*(?:by|at)|(?:mf[gqd]|mi[gq]|mit|mk[tdc])\.?\s*by(?=\s*[:\-]|\s+[A-Z])|(?:manufacturer|packer|importer|factory(?:\s*address)?|regd\.?\s*(?:office|off\.?)))[:\-]?\s*([^\n]+(?:\n[^\n]+){0,3})/gi;
+  const mfgRegex = /(?:(?:manufactured|mfd\.?|mfg\.?|marketed|mktd\.?|mkt\.?|packed|pkd\.?|imported|distributed|bottled|blended)(?:\s*(?:&|and|\/|,)\s*(?:manufactured|mfd\.?|mfg\.?|marketed|mktd\.?|mkt\.?|packed|pkd\.?|imported|distributed|bottled|blended))*\s*(?:by|at)|(?:mf[gqd]|mi[gq]|mit|mk[tdc])\.?\s*by(?=\s*[:-]|\s+[A-Z])|(?:manufacturer|packer|importer|factory(?:\s*address)?|regd\.?\s*(?:office|off\.?)))[:-]?\s*([^\n]+(?:\r?\n+[^\n]+){0,3})/gi;
 
-  const stopLineRegex = /^(?:country\s*of\s*origin|made\s*in|consumer\s*care|customer\s*care|toll\s*free|helpline|m\.?\s*r\.?\s*p|maximum\s*retail|net\s*(?:qty|quantity|wt|weight|vol)|best\s*before|use\s*by|date\s*of|(?:mfg|mfd|mkt|mfq|mit|mig|miq|mkc)\.?\s*by|packed\s*by|pkd\.?\s*by|manufactured\s*by|marketed\s*by|for\s*repacking|unit\s*sale\s*price|usp|fssai\s*lic(?:ense)?\s*no)/i;
+  const stopLineRegex = /^(?:country\s*of\s*origin|made\s*in|consumer\s*care|customer\s*care|toll\s*free|helpline|m\.?\s*r\.?\s*p|maximum\s*retail|net\s*(?:qty|quantity|wt|weight|vol)|best\s*before|use\s*(?:by|before)|date\s*of|(?:mfg|mfd|mkt|mfq|mit|mig|miq|mkc)\.?\s*by|packed\s*by|pkd\.?\s*by|manufactured\s*by|marketed\s*by|for\s*repacking|unit\s*sale\s*price|usp|fssai\s*lic(?:ense)?\s*no|month\s*(?:&|and)\s*year|batch|lot\s*no)/i;
 
   const candidates = [];
   let match;
@@ -565,7 +579,7 @@ export function extractManufacturer(text) {
       const normalizedLine = line.replace(/^[^a-zA-Z0-9]+/, '').trim();
       if (stopLineRegex.test(normalizedLine)) break;
       // Strip trailing OCR artifact pipe/punctuation noise
-      const cleanedLine = normalizedLine.replace(/\s*[|~]+\s*$/, '').trim();
+      const cleanedLine = normalizedLine.replace(/\s*[|~]+\s*$/, '').replace(/,\s*$/, '').trim();
       if (cleanedLine) keptLines.push(cleanedLine);
     }
 
@@ -601,7 +615,7 @@ export function extractManufacturer(text) {
   const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
   const cleanCompanyJunk = (s) =>
     s
-      .replace(/^[Ee\[\]\(\)\d\s|:\\-]+(?=[A-Z][a-z]{2,})/, '')
+      .replace(/^[Ee[\]()\d\s|:\\-]+(?=[A-Z][a-z]{2,})/, '')
       .replace(/(?:[,;\s]+(?:[A-Z]|AAUSERS|[A-Z]{2,5}))+\s*$/g, '')
       .replace(/^[:\-,\s]+|[:\-,\s]+$/g, '')
       .replace(/\s+/g, ' ')
@@ -623,7 +637,7 @@ export function extractManufacturer(text) {
             nextLine &&
             !stopLineRegex.test(nextLine) &&
             !nonCompanyFilter.test(nextLine) &&
-            !/mrp|net\s*qty|pkg\.?\s*date|use\s*by|best\s*before|\b\d{2}[\/.\-]\d{2}[\/.\-]\d{2,4}\b/i.test(nextLine) &&
+            !/mrp|net\s*qty|pkg\.?\s*date|use\s*by|best\s*before|\b\d{2}[/.-]\d{2}[/.-]\d{2,4}\b/i.test(nextLine) &&
             !/^\d+(?:\.\d+)?\s*(?:kg|g|gm|gms|ml|l|ltr|pcs)\b/i.test(nextLine)
           ) {
             fullVal = `${compName}, ${nextLine}`;
@@ -670,18 +684,18 @@ export function extractDates(text) {
 
   const datePattern = '(\\d{2}[\\/.\\-]\\d{2}[\\/.\\-]\\d{2,4}|\\d{2}[\\/.\\-]\\d{4}|\\d{2}[\\/.\\-]\\d{2}|[a-z]{3,9}\\s*[\\-,\\/\\s]?\\s*\\d{2,4})';
   const mfgRegex = new RegExp(
-    `(?:date\\s*of\\s*(?:manufacture|mfg|packing|packaging|pac\\s*kaging|pkg)|(?:mfg|mfd|manufactured|packed|packing|packaging|pac\\s*kaging|pkd|pkg)\\s*(?:date|on)?)\\s*[:\\-~\\s]*${datePattern}`,
+    `(?:(?:date|month\\s*(?:&|and)\\s*year)\\s*of\\s*(?:import|manufacture|mfg|packing|packaging|pac\\s*kaging|pkg)|(?:mfg|mfd|manufactured|packed|packing|packaging|pac\\s*kaging|pkd|pkg|import(?:ed)?)\\.?\\s*(?:date|on)?)\\s*[:\\-~\\s]*${datePattern}`,
     'i'
   );
   const expRegex = new RegExp(
-    `(?:best\\s*before|use\\s*by|exp\\.?\\s*date|expiry\\s*date|exp|expiry|bb)\\s*[:\\-~\\s]*(${datePattern.slice(1, -1)}|\\d+\\s*(?:months?|days?|years?)\\s*(?:from\\s*(?:date\\s*of\\s*)?(?:packaging|packing|pkg|manufacture|mfg|mfd))?)`,
+    `(?:best\\s*before|use\\s*(?:by|before)|exp\\.?\\s*date|expiry\\s*date|exp|expiry|bb)\\s*[:\\-~\\s]*(${datePattern.slice(1, -1)}|\\d+\\s*(?:months?|days?|years?)\\s*(?:from\\s*(?:date\\s*of\\s*)?(?:packaging|packing|pkg|manufacture|mfg|mfd))?)`,
     'i'
   );
 
   const normalizeMatchedDate = (raw) => {
     const trimmed = raw.trim();
     // Uppercase month abbreviations like "sEp/26" -> "SEP/26" while keeping duration statements readable
-    if (/^[a-z]{3,9}\s*[\-,\/]\s*\d{2,4}$/i.test(trimmed)) {
+    if (/^[a-z]{3,9}\s*[-,/]\s*\d{2,4}$/i.test(trimmed)) {
       return trimmed.toUpperCase().replace(/\s+/g, '');
     }
     return trimmed;
@@ -703,7 +717,7 @@ export function extractDates(text) {
     const hasExpHeader = /(?:best\s*before|use\s*by|exp\.?\s*date|expiry\s*date)/i.test(text);
     if (hasMfgHeader && hasExpHeader) {
       const dateCandidates = [];
-      const standaloneDateRegex = /\b(\d{2})[\/.\-](\d{2})[\/.\-](\d{2,4})\b/g;
+      const standaloneDateRegex = /\b(\d{2})[/.-](\d{2})[/.-](\d{2,4})\b/g;
       let dm;
       while ((dm = standaloneDateRegex.exec(text)) !== null) {
         const d = parseInt(dm[1], 10);
@@ -750,13 +764,13 @@ export function extractConsumerCare(text) {
   }
 
   // 1. Direct single-line match (preserves exact phone / email extraction for standard labels)
-  const careRegex = /(?:consumer|customer|helpline|care|feedback|toll\s*free)\s*(?:no\.?|number|cell|desk|details|email|toll\s*free|:|-)*\s*([+\d][\d\s\-]{7,14}|[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})/i;
+  const careRegex = /(?:consumer|customer|helpline|care|feedback|toll\s*free)\s*(?:no\.?|number|cell|desk|details|email|toll\s*free|:|-)*\s*([+\d][\d\s-]{7,14}|[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,})/i;
   const directMatch = text.match(careRegex);
 
   // 2. Multi-line / noisy OCR Toll-Free & Email search (handles "CONSUMER CARE DETAILS: ...\nTOLL FREE NUMBER: 1800 108 4488\nEMAIL: care@tataconsumer.com")
-  const tollFreeMatch = text.match(/(?:(?:t?o?ll|0ll)\s*free(?:\s*(?:no\.?|number))?\s*[:\-]?\s*)?(1[89]00[\s\-]?\d{3,4}[\s\-]?\d{3,4})/i);
-  const labeledPhoneMatch = text.match(/(?:helpline|customer\s*care|consumer\s*care|call\s*(?:us)?|toll\s*free)\s*(?:no\.?|number|cell|:|-)*\s*([+\d][\d\s\-]{7,14})/i);
-  const emailMatch = text.match(/(?:e-?mail\s*[:\-]?\s*)?([a-z0-9._%+-]+@[a-z0-9.-]+\.\s*[a-z]{2,})/i);
+  const tollFreeMatch = text.match(/(?:(?:t?o?ll|0ll)\s*free(?:\s*(?:no\.?|number))?\s*[:-]?\s*)?(1[89]00[\s-]?\d{3,4}[\s-]?\d{3,4})/i);
+  const labeledPhoneMatch = text.match(/(?:helpline|customer\s*care|consumer\s*care|call\s*(?:us)?|toll\s*free)\s*(?:no\.?|number|cell|:|-)*\s*([+\d][\d\s-]{7,14})/i);
+  const emailMatch = text.match(/(?:e-?mail\s*[:-]?\s*)?([a-z0-9._%+-]+@[a-z0-9.-]+\.\s*[a-z]{2,})/i);
 
   const phoneRaw = directMatch && /^[+\d]/.test(directMatch[1].trim())
     ? directMatch[1].trim()
@@ -801,7 +815,7 @@ export function extractConsumerCare(text) {
   }
 
   // 3. Fallback: Consumer Care Details block exists with address/executive info even if phone/email partially obscured
-  const careBlockMatch = text.match(/(?:consumer|customer)\s*care\s*(?:details|cell|desk|executive)?\s*[:\-]?\s*([^\n]+(?:\n[^\n]+){0,2})/i);
+  const careBlockMatch = text.match(/(?:consumer|customer)\s*care\s*(?:details|cell|desk|executive)?\s*[:-]?\s*([^\n]+(?:\n[^\n]+){0,2})/i);
   if (careBlockMatch && careBlockMatch[1]) {
     const cleaned = careBlockMatch[1]
       .replace(/\d*\s*\(?\s*servings?\s*per\s*pack[^,\n]*/gi, '')
@@ -820,6 +834,23 @@ export function extractConsumerCare(text) {
   return { value: null, originalValue: null, confidence: 0 };
 }
 
+export function extractBatchNumber(text) {
+  if (!text || typeof text !== 'string') {
+    return { value: null, originalValue: null, confidence: 0 };
+  }
+  const m = text.match(
+    /(?:batch\s*(?:no\.?|number|id)?|lot\s*(?:no\.?|number)|b\.?\s*no\.?)\s*[:-]?\s*([A-Z0-9][A-Z0-9\-/]{1,24})/i
+  );
+  if (m && m[1]) {
+    const code = m[1].trim();
+    if (/\d/.test(code) || code.length >= 3) {
+      const fullDecl = m[0].replace(/\s+/g, ' ').trim();
+      return { value: fullDecl, originalValue: fullDecl, confidence: 0.88 };
+    }
+  }
+  return { value: null, originalValue: null, confidence: 0 };
+}
+
 /**
  * Extracts Country of Origin (strictly within the same line to prevent bleed)
  * @param {string} text
@@ -830,7 +861,7 @@ export function extractCountryOfOrigin(text) {
     return { value: null, originalValue: null, confidence: 0 };
   }
 
-  const countryRegex = /(?:country\s*of\s*origin|made\s*in|product\s*of)\s*[:\-]?\s*([a-zA-Z ]+)/i;
+  const countryRegex = /(?:country\s*of\s*origin|made\s*in|product\s*of)\s*[:-]?\s*([a-zA-Z ]+)/i;
   const match = text.match(countryRegex);
 
   if (match && match[1]) {
@@ -857,7 +888,7 @@ export function extractUnitSalePrice(text) {
     return { value: null, originalValue: null, confidence: 0 };
   }
 
-  const uspPrefixRegex = /(?:unit\s*sale\s*price|u\.?s\.?p\.?)\s*[:\-]?\s*((?:rs\.?|₹|inr)\s*[\d,]+(?:\.\d{1,2})?\s*(?:per|\/)\s*(?:100\s*g|100\s*ml|kg|g|gm|ml|l|ltr|unit|pc)[a-z]*)/i;
+  const uspPrefixRegex = /(?:unit\s*sale\s*price|u\.?s\.?p\.?)\s*[:-]?\s*((?:rs\.?|₹|inr)\s*[\d,]+(?:\.\d{1,2})?\s*(?:per|\/)\s*(?:100\s*g|100\s*ml|kg|g|gm|ml|l|ltr|unit|pc)[a-z]*)/i;
   const inlineUspRegex = /\(?\s*((?:rs\.?|₹|inr)\s*[\d,]+(?:\.\d{1,2})?\s*(?:per|\/)\s*(?:100\s*g|100\s*ml|kg|g|ml|l|unit|pc))\s*\)?/i;
 
   const match = text.match(uspPrefixRegex) || text.match(inlineUspRegex);
@@ -962,7 +993,7 @@ export function extractProductNameAndBrand(text) {
     }
 
     // Pure numeric / price / quantity lines
-    if (/^(?:[₹$€£]|rs\.?|inr)?\s*[\d,.\-\/]+\s*(?:kg|g|gm|gms|ml|l|ltr|pcs)?$/i.test(line)) {
+    if (/^(?:[₹$€£]|rs\.?|inr)?\s*[\d,.\-/]+\s*(?:kg|g|gm|gms|ml|l|ltr|pcs)?$/i.test(line)) {
       return true;
     }
 
@@ -1328,6 +1359,7 @@ export function parseRealImageDeclarations(rawText, imageMeta = {}) {
   const datesRes = extractDates(text);
   const careRes = extractConsumerCare(text);
   const countryRes = extractCountryOfOrigin(text);
+  const batchRes = extractBatchNumber(text);
   const nameRes = extractProductNameAndBrand(text);
   const uspRes = extractUnitSalePrice(text);
 
@@ -1615,6 +1647,25 @@ export function parseRealImageDeclarations(rawText, imageMeta = {}) {
           confidence: 0,
           status: 'NOT_DETECTED',
           remarks: 'Consumer care not detected',
+          boundingBox: null,
+          imageRegion: null,
+          sourceImageId,
+          sourceImageType,
+        },
+    batchNumber: batchRes.value
+      ? {
+          ...batchRes,
+          boundingBox: null,
+          imageRegion: null,
+          sourceImageId,
+          sourceImageType,
+        }
+      : {
+          value: null,
+          originalValue: null,
+          confidence: 0,
+          status: 'NOT_DETECTED',
+          remarks: 'Batch / Lot number not detected',
           boundingBox: null,
           imageRegion: null,
           sourceImageId,

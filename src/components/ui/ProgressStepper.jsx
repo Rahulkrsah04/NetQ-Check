@@ -1,4 +1,4 @@
-import { CheckCircle, AlertTriangle, XCircle, Circle } from 'lucide-react';
+import { CheckCircle, XCircle } from 'lucide-react';
 
 /**
  * ProgressStepper — shows OCR processing steps with status indicators

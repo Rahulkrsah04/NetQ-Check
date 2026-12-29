@@ -106,9 +106,9 @@ export function normalizeDate(rawValue) {
   const str = String(rawValue).trim();
 
   // Match MM/YYYY, MM/YY, or MMM/YY(YY) (e.g., "08/2026", "SEP/26", "AUG/28")
-  const numDateMatch = str.match(/(\d{2})[\/\-](\d{4})/);
-  const shortNumDateMatch = !numDateMatch && str.match(/\b(\d{2})[\/\-](\d{2})\b/);
-  const monthTextMatch = str.match(/\b([a-z]{3,9})\s*[\/\-\s]\s*(\d{2,4})\b/i);
+  const numDateMatch = str.match(/(\d{2})[/-](\d{4})/);
+  const shortNumDateMatch = !numDateMatch && str.match(/\b(\d{2})[/-](\d{2})\b/);
+  const monthTextMatch = str.match(/\b([a-z]{3,9})\s*[/\-\s]\s*(\d{2,4})\b/i);
 
   let normalizedValue = str;
   let month = null;

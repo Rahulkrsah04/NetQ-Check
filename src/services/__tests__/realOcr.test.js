@@ -6,19 +6,12 @@
 // ============================================================
 
 import {
-  extractMRP,
-  extractNetQuantity,
-  extractManufacturer,
-  extractDates,
-  extractConsumerCare,
-  extractCountryOfOrigin,
-  extractProductNameAndBrand,
   parseRealImageDeclarations,
   safeContextualClean,
 } from '../ocr/realOcrParser.js';
 import { ocrService, scoreOcrReadability, rotateNormalizedBox, mergePassExtractions } from '../ocrService.js';
-import { fuseMultiImageScan, normalizeForEquivalence } from '../inspection/dataFusionService.js';
-import { normalizeMRP, normalizeQuantity, normalizeDate, normalizeAddress } from '../normalization/dataNormalizer.js';
+import { fuseMultiImageScan } from '../inspection/dataFusionService.js';
+import { normalizeMRP, normalizeDate, normalizeAddress } from '../normalization/dataNormalizer.js';
 import { validateDate, validateAddress } from '../validators/reusableValidators.js';
 
 let passed = 0;

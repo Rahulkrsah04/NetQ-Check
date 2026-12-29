@@ -3,8 +3,6 @@
 // Visual bounding box overlay displaying detected text region
 // ============================================================
 
-import React from 'react';
-
 export default function BoundingBox({ box, fieldLabel, confidence, status = 'PASS' }) {
   if (!box) return null;
 

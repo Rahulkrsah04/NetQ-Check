@@ -11,11 +11,23 @@ import {
   persistInspectionToSQLite,
   fetchInspectionsFromSQLite,
   fetchInspectionDetailFromSQLite,
+  fetchDashboardFromSQLite,
+  fetchProductsFromSQLite,
+  fetchProductDetailFromSQLite,
+  fetchReportsFromSQLite,
+  recordReportInSQLite,
+  updateInspectionDeclarationsInSQLite,
+  fetchAuditLogsFromSQLite,
+  readLegacyLocalStorageBundle,
+  clearMigratedLegacyBusinessStorage,
   migrateLegacyScansToSQLite,
   resolveBackendImageUrl,
 } from '../compliance/pythonComplianceService.js';
 import { getSessionToken, setSessionToken } from '../auth/sessionToken.js';
 import { fetchServerSession, getCurrentUser } from '../auth/authService.js';
+import { getUiPreferences, saveUiPreferences, UI_PREFERENCES_KEY } from '../preferences/uiPreferences.js';
+import { detectCategoryFromText } from '../ruleEngine/productCategories.js';
+import { parseRealImageDeclarations } from '../ocr/realOcrParser.js';
 
 let passed = 0;
 async function test(name, fn) {
@@ -271,4 +283,128 @@ await test('fetchServerSession never trusts stale localStorage in browser HTTP r
   }
 });
 
-console.log(`\nPhase 10G Tests Complete: ${passed}/7 passed.`);
+await test('Phase 2 SQLite clients fetch dashboard, products, reports, audit logs, and persist declaration patches', async () => {
+  const calls = [];
+  const mockFetch = async (url, opts) => {
+    calls.push({ url, method: opts.method, body: opts.body });
+    if (url.endsWith('/api/dashboard')) {
+      return { ok: true, status: 200, async json() { return { success: true, metrics: { totalInspections: 2 }, recentInspections: [], pendingReviews: [] }; } };
+    }
+    if (url.includes('/api/products/PRD-1')) {
+      return { ok: true, status: 200, async json() { return { success: true, product: { productId: 'PRD-1', image: '/api/images/IMG-1' }, scans: [] }; } };
+    }
+    if (url.includes('/api/products')) {
+      return { ok: true, status: 200, async json() { return { success: true, products: [{ productId: 'PRD-1', image: '/api/images/IMG-1' }] }; } };
+    }
+    if (url.includes('/api/reports') && opts.method === 'POST') {
+      return { ok: true, status: 201, async json() { return { success: true, report: { reportId: 'RPT-1' } }; } };
+    }
+    if (url.includes('/api/reports')) {
+      return { ok: true, status: 200, async json() { return { success: true, inspections: [], generatedReports: [], generatedCount: 1 }; } };
+    }
+    if (url.includes('/api/inspections/SCAN-1/declarations')) {
+      return { ok: true, status: 200, async json() { return { success: true, images: [{ imageId: 'IMG-1', url: '/api/images/IMG-1' }], declarations: { netQuantity: { value: '500 g' } } }; } };
+    }
+    if (url.includes('/api/audit-logs')) {
+      return { ok: true, status: 200, async json() { return { success: true, logs: [{ auditId: 'AUD-1' }] }; } };
+    }
+    throw new Error(`Unexpected URL ${url}`);
+  };
+
+  const dash = await fetchDashboardFromSQLite({ baseUrl: 'http://127.0.0.1:5001', fetchImpl: mockFetch });
+  assert.equal(dash.metrics.totalInspections, 2);
+
+  const prods = await fetchProductsFromSQLite({ search: 'PRD' }, { baseUrl: 'http://127.0.0.1:5001', fetchImpl: mockFetch });
+  assert.equal(prods[0].image, 'http://127.0.0.1:5001/api/images/IMG-1');
+
+  const pDetail = await fetchProductDetailFromSQLite('PRD-1', { baseUrl: 'http://127.0.0.1:5001', fetchImpl: mockFetch });
+  assert.equal(pDetail.product.image, 'http://127.0.0.1:5001/api/images/IMG-1');
+
+  const rptList = await fetchReportsFromSQLite({}, { baseUrl: 'http://127.0.0.1:5001', fetchImpl: mockFetch });
+  assert.equal(rptList.generatedCount, 1);
+
+  const rptCreated = await recordReportInSQLite({ scanId: 'SCAN-1' }, { baseUrl: 'http://127.0.0.1:5001', fetchImpl: mockFetch });
+  assert.equal(rptCreated.report.reportId, 'RPT-1');
+
+  const patched = await updateInspectionDeclarationsInSQLite('SCAN-1', { declarations: { netQuantity: { value: '500 g' } } }, { baseUrl: 'http://127.0.0.1:5001', fetchImpl: mockFetch });
+  assert.equal(patched.declarations.netQuantity.value, '500 g');
+
+  const logs = await fetchAuditLogsFromSQLite({ action: 'ALL' }, { baseUrl: 'http://127.0.0.1:5001', fetchImpl: mockFetch });
+  assert.equal(logs[0].auditId, 'AUD-1');
+  assert.equal(calls.length, 7);
+});
+
+await test('clearMigratedLegacyBusinessStorage removes legacy business keys while keeping UI & auth keys', async () => {
+  const store = new Map([
+    ['netq_db_products_v4', JSON.stringify([{ productId: 'P1' }])],
+    ['netq_db_scans_v4', JSON.stringify([{ scanId: 'S1' }])],
+    ['netq_db_assessments_v4', JSON.stringify([{ assessmentId: 'A1' }])],
+    ['netq_db_reports_v4', JSON.stringify([{ reportId: 'R1' }])],
+    ['netq_db_evidence_v4', JSON.stringify([{ id: 'E1' }])],
+    ['netq_audit_logs_v4', JSON.stringify([{ auditId: 'AUD-1' }])],
+    ['netq_theme', 'dark'],
+    ['netq_auth_token_v1', 'keep-token'],
+  ]);
+  const prevLocal = globalThis.localStorage;
+  try {
+    globalThis.localStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, String(v)),
+      removeItem: (k) => store.delete(k),
+    };
+    const bundle = readLegacyLocalStorageBundle();
+    assert.equal(bundle.products.length, 1);
+    assert.equal(bundle.scans.length, 1);
+    assert.equal(bundle.reports.length, 1);
+    clearMigratedLegacyBusinessStorage();
+    assert.equal(store.has('netq_db_scans_v4'), false);
+    assert.equal(store.has('netq_db_products_v4'), false);
+    assert.equal(store.has('netq_audit_logs_v4'), false);
+    assert.equal(store.get('netq_theme'), 'dark');
+    assert.equal(store.get('netq_auth_token_v1'), 'keep-token');
+  } finally {
+    globalThis.localStorage = prevLocal;
+  }
+});
+
+await test('Phase 3 UI preferences persist across reads without storing secrets', async () => {
+  const store = new Map();
+  const prevWindow = globalThis.window;
+  const prevLocal = globalThis.localStorage;
+  try {
+    globalThis.window = {
+      localStorage: {
+        getItem: (k) => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => store.set(k, String(v)),
+      },
+    };
+    globalThis.localStorage = globalThis.window.localStorage;
+    assert.deepEqual(getUiPreferences(), { defaultOcrEngine: 'python_opencv', nonComplianceAlerts: true });
+    saveUiPreferences({ defaultOcrEngine: 'browser_js', nonComplianceAlerts: false });
+    const reloaded = getUiPreferences();
+    assert.equal(reloaded.defaultOcrEngine, 'browser_js');
+    assert.equal(reloaded.nonComplianceAlerts, false);
+    assert.ok(store.has(UI_PREFERENCES_KEY));
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.localStorage = prevLocal;
+  }
+});
+
+await test('Phase 3 IMPORTED category detection & JS parser handle batch, import dates, 1 N, and multiline addresses', async () => {
+  const impCat = detectCategoryFromText(
+    'Imported & Marketed by: VoltEdge India Pvt Ltd\nCountry of Origin: Malaysia\nNet Quantity: 1 N',
+    'VoltEdge Electric Kettle 1.5L'
+  );
+  assert.equal(impCat.id, 'IMPORTED');
+
+  const parsed = parseRealImageDeclarations(
+    'GlowPure Herbal Face Cream\nNet Volume: 100 ml\nBatch No: GP-402\nPkg. Date: 10/2026\nUse Before: 09/2028\nMRP: Rs. 299.00 (Incl. of all taxes)\nManufactured by: GlowPure Botanics Pvt Ltd,\n\nPlot 14, Hadapsar, Pune-411001, Maharashtra'
+  );
+  assert.equal(parsed.batchNumber.value, 'Batch No: GP-402');
+  assert.equal(parsed.manufactureDate.value, '10/2026');
+  assert.equal(parsed.expiryDate.value, '09/2028');
+  assert.ok(parsed.manufacturer.value.includes('Pune-411001'));
+});
+
+console.log(`\nPhase 10G Tests Complete: ${passed}/11 passed.`);

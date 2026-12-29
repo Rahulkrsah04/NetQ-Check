@@ -70,6 +70,7 @@ export default function App() {
 
         <Toaster
           position="top-right"
+          containerStyle={{ top: 72 }}
           toastOptions={{
             duration: 3500,
             style: {

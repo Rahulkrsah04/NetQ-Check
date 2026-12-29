@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { runComplianceCheck } from '../src/services/complianceEngine.js';
 
-const PYTHON_EXE = 'C:\\Users\\Asus\\AppData\\Local\\Python\\bin\\python.exe';
+const PYTHON_EXE = process.env.NETQ_PYTHON_EXE || 'python';
 
 function runPythonEvaluate(declarations, category, options = {}) {
   const script = `

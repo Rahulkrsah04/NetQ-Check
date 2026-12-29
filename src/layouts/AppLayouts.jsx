@@ -101,12 +101,12 @@ function DashboardTopbar({ onOpenMobile }) {
   };
 
   return (
-    <header className="h-16 bg-[var(--bg-card)] border-b border-[var(--color-border)] px-4 sm:px-6 flex items-center justify-between sticky top-0 z-40 transition-colors">
-      <div className="flex items-center gap-3">
+    <header className="h-16 bg-[var(--bg-card)] border-b border-[var(--color-border)] px-3 sm:px-6 flex items-center justify-between gap-2 sticky top-0 z-40 transition-colors">
+      <div className="flex items-center gap-2 sm:gap-3 min-w-0">
         {/* Mobile: Hamburger toggle */}
         <button
           onClick={onOpenMobile}
-          className="lg:hidden text-[var(--text-primary)] hover:text-[#0F766E] p-1.5 rounded-lg border border-[var(--color-border)] bg-[var(--bg-elevated)]"
+          className="lg:hidden text-[var(--text-primary)] hover:text-[#0F766E] p-1.5 rounded-lg border border-[var(--color-border)] bg-[var(--bg-elevated)] flex-shrink-0"
           aria-label="Open sidebar menu"
           id="mobile-hamburger-btn"
         >
@@ -114,13 +114,13 @@ function DashboardTopbar({ onOpenMobile }) {
         </button>
 
         {/* Mobile logo */}
-        <div className="lg:hidden flex items-center">
+        <div className="lg:hidden flex items-center min-w-0 overflow-hidden">
           <Logo size="sm" showTagline={false} />
         </div>
       </div>
 
       {/* Theme Toggle, User profile & Logout bar */}
-      <div className="flex items-center gap-2.5 sm:gap-3">
+      <div className="flex items-center gap-1.5 sm:gap-3 flex-shrink-0">
         <ThemeToggle />
 
         {/* Vertical divider */}
@@ -194,11 +194,12 @@ function DashboardTopbar({ onOpenMobile }) {
         <button
           onClick={handleLogout}
           id="topbar-logout-btn"
-          className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:text-red-600 dark:hover:text-red-400 bg-[var(--bg-elevated)] hover:bg-red-50 dark:hover:bg-red-950/30 border border-[var(--color-border)] hover:border-red-300 dark:hover:border-red-800 rounded-lg transition-colors"
+          aria-label="Sign Out"
+          className="flex items-center gap-1.5 px-2 sm:px-3 py-1.5 text-xs font-semibold text-[var(--text-primary)] hover:text-red-600 dark:hover:text-red-400 bg-[var(--bg-elevated)] hover:bg-red-50 dark:hover:bg-red-950/30 border border-[var(--color-border)] hover:border-red-300 dark:hover:border-red-800 rounded-lg transition-colors"
           title="Sign Out of NetQ Check"
         >
           <LogOut className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
-          <span className="font-medium">Logout</span>
+          <span className="font-medium hidden sm:inline">Logout</span>
         </button>
       </div>
     </header>

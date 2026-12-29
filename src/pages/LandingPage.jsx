@@ -1,8 +1,8 @@
 import { Link } from 'react-router-dom';
 import {
-  Camera, Upload, ShieldCheck, FileText, CheckCircle,
-  Package, ArrowRight, ChevronRight, BadgeCheck, History,
-  BarChart3, Search, AlertTriangle, Star
+  Camera, ShieldCheck, FileText, CheckCircle,
+  ArrowRight, ChevronRight, BadgeCheck, History,
+  AlertTriangle
 } from 'lucide-react';
 
 const FEATURES = [

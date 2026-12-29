@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
-import { Camera, RefreshCw, X, AlertCircle, Check, Sparkles, SwitchCamera, PlayCircle } from 'lucide-react';
+import { RefreshCw, X, AlertCircle, Sparkles, SwitchCamera } from 'lucide-react';
 import Button from '../ui/Button';
 
 const LABEL_TYPES = ['Front Label', 'Back Label', 'Side Label', 'Top Label', 'Bottom / Base'];
@@ -31,6 +31,7 @@ export default function LiveCameraScanner({
   const isMountedRef = useRef(true);
   const requestIdRef = useRef(0);
   const playTokenRef = useRef(0);
+  const initialFacingModeRef = useRef(facingMode);
 
   // Stop camera tracks helper using direct stream reference to avoid stale closures
   const stopActiveStream = useCallback(() => {
@@ -38,19 +39,27 @@ export default function LiveCameraScanner({
     if (videoRef.current) {
       try {
         videoRef.current.pause();
-      } catch (_) {}
+      } catch {
+        // Ignore pause error on detached video element
+      }
       try {
         videoRef.current.srcObject = null;
-      } catch (_) {}
+      } catch {
+        // Ignore srcObject reset errors during cleanup
+      }
     }
     if (streamRef.current) {
       try {
         streamRef.current.getTracks().forEach(track => {
           try {
             track.stop();
-          } catch (_) {}
+          } catch {
+            // Ignore individual track stop errors
+          }
         });
-      } catch (_) {}
+      } catch {
+        // Ignore track enumeration errors
+      }
       streamRef.current = null;
     }
     setStream(null);
@@ -73,7 +82,7 @@ export default function LiveCameraScanner({
   }, []);
 
   // Request camera access and start video stream with monotonic request sequence tracking
-  const startCamera = useCallback(async (mode = facingMode) => {
+  const startCamera = useCallback(async (mode = 'environment') => {
     // 1. Immediately stop any previous or currently active stream
     stopActiveStream();
     if (!isMountedRef.current) return;
@@ -111,9 +120,13 @@ export default function LiveCameraScanner({
           mediaStream.getTracks().forEach(track => {
             try {
               track.stop();
-            } catch (_) {}
+            } catch {
+              // Ignore stale track stop failures
+            }
           });
-        } catch (_) {}
+        } catch {
+          // Ignore stale stream cleanup errors
+        }
         return;
       }
 
@@ -135,18 +148,19 @@ export default function LiveCameraScanner({
         setErrorMessage(err.message || 'Unable to access camera.');
       }
     }
-  }, [facingMode, stopActiveStream]);
+  }, [stopActiveStream]);
 
   // Initialize camera on mount and ensure clean termination on unmount
   useEffect(() => {
     isMountedRef.current = true;
-    startCamera(facingMode);
+    const reqRef = requestIdRef;
+    startCamera(initialFacingModeRef.current);
     return () => {
       isMountedRef.current = false;
-      requestIdRef.current++;
+      reqRef.current++;
       stopActiveStream();
     };
-  }, []);
+  }, [startCamera, stopActiveStream]);
 
   // Attach MediaStream to <video> in a single place so play() is never interrupted by duplicate srcObject loads
   useEffect(() => {
@@ -155,18 +169,19 @@ export default function LiveCameraScanner({
     if (video.srcObject !== stream) {
       video.srcObject = stream;
     }
-    const playToken = ++playTokenRef.current;
+    const playRef = playTokenRef;
+    const playToken = ++playRef.current;
     const playPromise = video.play?.();
     if (playPromise && typeof playPromise.catch === 'function') {
       playPromise.catch((err) => {
-        if (err?.name === 'AbortError' || !isMountedRef.current || playToken !== playTokenRef.current) {
+        if (err?.name === 'AbortError' || !isMountedRef.current || playToken !== playRef.current) {
           return;
         }
         console.error('Video playback error:', err);
       });
     }
     return () => {
-      playTokenRef.current++;
+      playRef.current++;
     };
   }, [stream]);
 
@@ -293,7 +308,7 @@ export default function LiveCameraScanner({
               Requesting Camera Permission…
             </p>
             <p className="text-xs text-slate-400">
-              Please click <strong>"Allow"</strong> on your browser prompt to access the counter scanner.
+              Please click <strong>&ldquo;Allow&rdquo;</strong> on your browser prompt to access the counter scanner.
             </p>
           </div>
         )}

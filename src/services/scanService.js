@@ -5,7 +5,7 @@
 // replace mock calls with database queries without touching UI logic.
 // ============================================================
 
-import { DEMO_SCANS, DEMO_PRODUCTS, DEMO_EXTRACTED_DATA, DEMO_COMPLIANCE_RESULTS, DEMO_STATS } from '../data/mockData';
+import { DEMO_SCANS, DEMO_EXTRACTED_DATA, DEMO_COMPLIANCE_RESULTS, DEMO_STATS } from '../data/mockData';
 
 // Toggle this flag or set via env variable when real DB is connected
 const USE_REAL_DATABASE = import.meta.env.VITE_USE_REAL_DB === 'true';

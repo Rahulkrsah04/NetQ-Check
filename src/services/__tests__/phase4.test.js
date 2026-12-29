@@ -3,11 +3,11 @@
 // Verifies Repositories, Product Matcher, RBAC Auth, Audit Logging & Analytics
 // ============================================================
 
-import { loginUser, getCurrentUser, logoutUser, hasRole, ROLES } from '../auth/authService.js';
-import { recordAuditLog, queryAuditLogs, getAuditLogs } from '../audit/auditService.js';
-import { getAllProducts, getProductById, saveProduct } from '../repositories/productRepository.js';
-import { getAllScans, getScanById, createScan } from '../repositories/scanRepository.js';
-import { getAllAssessments, saveAssessment } from '../repositories/assessmentRepository.js';
+import { loginUser, hasRole, ROLES } from '../auth/authService.js';
+import { recordAuditLog, queryAuditLogs } from '../audit/auditService.js';
+import { getAllProducts, saveProduct } from '../repositories/productRepository.js';
+import { createScan } from '../repositories/scanRepository.js';
+import {  saveAssessment } from '../repositories/assessmentRepository.js';
 import { findMatchingProducts } from '../products/productMatcher.js';
 import { getDashboardMetrics } from '../analytics/dashboardAnalyticsService.js';
 

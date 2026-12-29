@@ -45,3 +45,10 @@ NetQ/
 scratch/
 
 
+
+# Local virtual environments and alternate SQLite filenames
+.venv/
+venv/
+*.db
+*.db-wal
+*.db-shm

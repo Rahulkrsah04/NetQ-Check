@@ -8,7 +8,42 @@ permissions:
   contents: read
 
 jobs:
+  source-verification:
+    name: Source tests, lint, audit & build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install runtime and dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tesseract-ocr tesseract-ocr-eng libglib2.0-0 libgomp1
+          npm ci
+          python -m pip install -r python-backend/requirements.txt
+      - name: JavaScript verification
+        run: |
+          npm run lint
+          npm test
+          node src/services/__tests__/phase10ePythonPipeline.test.js
+          node src/services/__tests__/phase10gCompliancePersistence.test.js
+          node src/services/__tests__/phase10iReportConsistency.test.js
+          node scripts/verifyComplianceParity.mjs
+          npm audit --audit-level=high
+          npm run build
+      - name: Python regression and API integration tests
+        env:
+          NETQ_DB_PATH: /tmp/netq-source-ci.sqlite3
+          NETQ_UPLOADS_DIR: /tmp/netq-source-ci-uploads
+        run: python -m unittest discover -s python-backend -p "test_*.py" -v
+
   docker-linux-verify:
+    needs: source-verification
     name: Build & Verify Linux Docker Runtime
     runs-on: ubuntu-latest
 

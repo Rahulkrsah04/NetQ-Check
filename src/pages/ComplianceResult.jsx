@@ -1,21 +1,21 @@
-﻿import { useParams, useLocation, Link, useNavigate } from 'react-router-dom';
-import { Download, ArrowLeft, Package, AlertTriangle, Layers, ShieldAlert, AlertCircle, FileCheck, CheckCircle2, Search, Info, History, Eye, QrCode } from 'lucide-react';
-import { StatusBadge, StatusIcon, OverallStatusCard } from '../components/ui/StatusBadge';
+import { useParams, useLocation, Link, useNavigate } from 'react-router-dom';
+import { Download, ArrowLeft, Package, Layers, AlertCircle, Eye, Edit3, X } from 'lucide-react';
+import { StatusBadge, OverallStatusCard } from '../components/ui/StatusBadge';
 import Button from '../components/ui/Button';
+import InspectionReviewPanel, { EditableExportButtons } from '../components/inspection/InspectionReviewPanel';
 import EvidenceViewer from '../components/evidence/EvidenceViewer';
-import ImageGallery from '../components/evidence/ImageGallery';
-import { DEMO_SCANS, DEMO_EXTRACTED_DATA, DEMO_COMPLIANCE_RESULTS } from '../data/mockData';
 import { generatePDFReport } from '../services/reportService';
 import { buildUnifiedPdfDeclarations } from '../services/reportService';
-import { getAssessmentById, getAssessmentByScanId } from '../services/repositories/assessmentRepository';
-import { getScanById } from '../services/repositories/scanRepository';
-import { getProductById } from '../services/repositories/productRepository';
-import { getEvidenceByScanId } from '../services/repositories/evidenceRepository';
-import { saveReport } from '../services/repositories/reportRepository';
-import { attachVisualEvidence, calculateEvidenceCoverage } from '../services/evidence/evidenceMapperService';
+import { calculateEvidenceCoverage } from '../services/evidence/evidenceMapperService';
 import { resolvePersistentImageUrl } from '../services/evidence/imageLifecycleStore';
 import { clearActiveScanSession } from '../services/inspection/scanSessionService';
-import { classifyBackendError, fetchInspectionDetailFromSQLite } from '../services/compliance/pythonComplianceService';
+import { PRODUCT_CATEGORIES } from '../services/ruleEngine/productCategories';
+import {
+  classifyBackendError,
+  fetchInspectionDetailFromSQLite,
+  recordReportInSQLite,
+  updateInspectionDeclarationsInSQLite,
+} from '../services/compliance/pythonComplianceService';
 import { useAuth } from '../contexts/AuthContext';
 import { format } from 'date-fns';
 import { useEffect, useState, useCallback } from 'react';
@@ -26,7 +26,7 @@ import toast from 'react-hot-toast';
  * supporting legacy string values, structured OCR objects ({ value, confidence }),
  * null, undefined, empty strings, and missing fields.
  */
-export function getDisplayValue(field, fallback = '—') {
+function getDisplayValue(field, fallback = '—') {
   if (field === null || field === undefined) return fallback;
 
   if (typeof field === 'object') {
@@ -50,24 +50,29 @@ export default function ComplianceResult() {
   const { id } = useParams();
   const location = useLocation();
   const navigate = useNavigate();
-  const { user, logout } = useAuth();
+  const { logout } = useAuth();
   const [downloading, setDownloading] = useState(false);
   const [isEvidenceModalOpen, setIsEvidenceModalOpen] = useState(false);
   const [selectedEvidenceIndex, setSelectedEvidenceIndex] = useState(0);
   const [sqliteData, setSqliteData] = useState(null);
   const [sqliteLoading, setSqliteLoading] = useState(!location.state);
   const [sqliteError, setSqliteError] = useState(null);
+  const [isEditModalOpen, setIsEditModalOpen] = useState(false);
+  const [editDraft, setEditDraft] = useState({});
+  const [categoryDraft, setCategoryDraft] = useState('GENERAL_PACKAGED');
+  const [savingEdit, setSavingEdit] = useState(false);
 
   const handleBack = () => {
     navigate('/scan');
   };
 
-  // Get data: from navigation state (new scan) or from SQLite API (reload / history) with legacy fallback
+  // Get data: from navigation state (new SQLite-persisted scan) or from SQLite API (reload / history / after edit)
   const stateData = location.state;
-  const isNewScan = !!stateData;
+  const useLoadedSqlite = Boolean(sqliteData);
+  const isNewScan = !useLoadedSqlite && Boolean(stateData);
 
   const loadFromSqlite = useCallback(async () => {
-    if (isNewScan || !id) {
+    if (!id) {
       setSqliteLoading(false);
       return;
     }
@@ -85,33 +90,30 @@ export default function ComplianceResult() {
     } finally {
       setSqliteLoading(false);
     }
-  }, [id, isNewScan]);
+  }, [id]);
 
   useEffect(() => {
-    loadFromSqlite();
-  }, [loadFromSqlite]);
-
-  // DB lookup if not state and not found in SQLite
-  const dbAssessment = (!isNewScan && !sqliteData) ? (getAssessmentById(id) || getAssessmentByScanId(id)) : null;
-  const dbScan = dbAssessment ? getScanById(dbAssessment.scanId) : null;
-  const dbProduct = dbScan ? getProductById(dbScan.productId) : null;
-  const dbEvidence = dbScan ? getEvidenceByScanId(dbScan.scanId) : [];
-
-  const demoScan = (!isNewScan && !sqliteData && !dbAssessment) ? DEMO_SCANS.find(s => s.id === id) : null;
+    setSqliteData(null);
+    if (!stateData) {
+      loadFromSqlite();
+    } else {
+      setSqliteLoading(false);
+    }
+  }, [id, stateData, loadFromSqlite]);
 
   const complianceAssessment = isNewScan
     ? stateData.complianceResult
-    : (sqliteData?.assessment || dbAssessment);
-  const scan = isNewScan ? stateData.scan : (sqliteData?.scan || dbScan || demoScan);
-  const product = isNewScan ? stateData.product : (sqliteData?.product || dbProduct);
+    : sqliteData?.assessment;
+  const scan = isNewScan ? stateData.scan : sqliteData?.scan;
+  const product = isNewScan ? stateData.product : sqliteData?.product;
 
   const rawExtractedData = isNewScan
     ? stateData.extractedData
-    : (sqliteData?.declarations || dbScan?.normalizedData || DEMO_EXTRACTED_DATA[id] || {});
+    : (sqliteData?.declarations || {});
 
   const complianceResults = isNewScan
-    ? (complianceAssessment?.checks || complianceAssessment?.results)
-    : (complianceAssessment?.checks || DEMO_COMPLIANCE_RESULTS[id] || []);
+    ? (complianceAssessment?.checks || complianceAssessment?.results || [])
+    : (complianceAssessment?.checks || []);
 
   const normalizedAssessmentData = complianceAssessment?.normalizedData || scan?.normalizedData || {};
   const extractedData = buildUnifiedPdfDeclarations({
@@ -124,29 +126,27 @@ export default function ComplianceResult() {
     ? complianceAssessment?.overallStatus
     : (complianceAssessment?.overallStatus || scan?.overallStatus);
 
-  const categoryId = isNewScan ? stateData.categoryId : (sqliteData?.scan?.category || dbScan?.category || 'GENERAL_PREPACKED');
+  const categoryId = isNewScan ? stateData.categoryId : (sqliteData?.scan?.category || 'GENERAL_PREPACKED');
   const categoryDisplay = typeof categoryId === 'object' && categoryId !== null
     ? (categoryId.name || categoryId.id || 'GENERAL_PREPACKED')
     : (categoryId || 'GENERAL_PREPACKED');
   const availableImages = isNewScan
     ? (stateData?.labelImages || [])
-    : (sqliteData?.images || dbScan?.images || []);
-  const primaryImageFallback = sqliteData?.images?.[0]?.url || dbScan?.images?.[0] || product?.image || null;
+    : (sqliteData?.images || []);
+  const primaryImageFallback = sqliteData?.images?.[0]?.url || product?.image || null;
   const imageUrl = resolvePersistentImageUrl({
     imageId: availableImages?.[0]?.imageId || null,
-    candidateUrl: isNewScan ? (stateData.imageUrl || availableImages?.[0]?.url) : (sqliteData?.images?.[0]?.url || dbScan?.images?.[0] || product?.image),
+    candidateUrl: isNewScan ? (stateData.imageUrl || availableImages?.[0]?.url) : (sqliteData?.images?.[0]?.url || product?.image),
     fallbackUrl: primaryImageFallback,
   });
   const audit = complianceAssessment || {};
-  const issues = complianceAssessment?.issues || { critical: [], warning: [], review: [] };
   const assessmentSummary = complianceAssessment?.summary || { pass: 0, fail: 0, review: 0, total: 0 };
   const coverage = calculateEvidenceCoverage(complianceResults);
 
   // Prepare visual evidence list for modal viewer using genuine coordinates only
   const mappedEvidenceList = (complianceResults || []).map((res) => {
-    // Lookup field in extractedData or DB evidence by res.dataKey / ruleId
     const fieldKey = res.dataKey || res.requirementId || res.fieldKey || '';
-    const fieldData = extractedData?.[fieldKey] || (Array.isArray(dbEvidence) ? dbEvidence.find(e => e.field === fieldKey) : null) || null;
+    const fieldData = extractedData?.[fieldKey] || null;
 
     // Determine accurate bounding box from check evidence or extractedData field
     const realBox = res.evidence?.boundingBox ||
@@ -163,13 +163,11 @@ export default function ComplianceResult() {
     const matched = availableImages.find(
       img => (targetId && (img.imageId === targetId || img.logicalImageId === targetId)) || (targetType && img.imageType === targetType)
     );
-    const matchedIdx = matched ? availableImages.indexOf(matched) : 0;
-    const dbFallbackUrl = (typeof dbScan?.images?.[matchedIdx] === 'string' ? dbScan.images[matchedIdx] : null) || primaryImageFallback;
     const candidateFromMatch = matched?.url || matched?.previewDataUrl || matched?.preview || (typeof matched === 'string' ? matched : null);
     const itemImageUrl = resolvePersistentImageUrl({
       imageId: targetId,
       candidateUrl: candidateFromMatch || res.evidence?.imageUrl || res.imageUrl || fieldData?.evidence?.imageUrl,
-      fallbackUrl: matched?.previewDataUrl || dbFallbackUrl || imageUrl,
+      fallbackUrl: matched?.previewDataUrl || primaryImageFallback || imageUrl,
     });
 
     const sourceLabel = res.evidence?.sourceLabel || res.evidence?.imageType || fieldData?.evidence?.sourceLabel || res.sourceLabel || 'Product Label';
@@ -207,21 +205,72 @@ export default function ComplianceResult() {
         overallStatus,
         category: { id: categoryDisplay, name: categoryDisplay },
         audit,
+        images: availableImages,
       });
 
-      saveReport({
+      await recordReportInSQLite({
         assessmentId: audit.assessmentId || id,
         scanId: audit.scanId || scan?.scanId,
         productId: product?.productId || scan?.productId,
         title: `Compliance Inspection Report - ${scan?.scanId || id}`,
-      }, user);
+      });
 
       toast.success(`Report saved & downloaded: ${filename}`);
     } catch (err) {
       console.error(err);
-      toast.error('Failed to generate PDF. Please try again.');
+      toast.error(err?.message || 'Failed to generate PDF. Please try again.');
     } finally {
       setDownloading(false);
+    }
+  };
+
+  const EDITABLE_FIELDS = [
+    { key: 'productName', label: 'Product Name' },
+    { key: 'brand', label: 'Brand' },
+    { key: 'netQuantity', label: 'Net Quantity' },
+    { key: 'mrp', label: 'MRP' },
+    { key: 'unitSalePrice', label: 'Unit Sale Price (USP)' },
+    { key: 'manufacturer', label: 'Manufacturer / Packer' },
+    { key: 'manufactureDate', label: 'Manufacturing Date' },
+    { key: 'expiryDate', label: 'Best Before / Expiry Date' },
+    { key: 'consumerCare', label: 'Consumer Care Details' },
+    { key: 'batchNumber', label: 'Batch / Lot Number' },
+    { key: 'countryOfOrigin', label: 'Country of Origin' },
+  ];
+
+  const handleOpenEditModal = () => {
+    const initialDraft = {};
+    EDITABLE_FIELDS.forEach(({ key }) => {
+      const f = extractedData?.[key];
+      const val = f && typeof f === 'object' ? (f.value ?? f.normalizedValue ?? '') : (f ?? '');
+      initialDraft[key] = val || '';
+    });
+    setEditDraft(initialDraft);
+    setCategoryDraft(categoryDisplay || 'GENERAL_PACKAGED');
+    setIsEditModalOpen(true);
+  };
+
+  const handleSaveDeclarationsEdit = async (e) => {
+    e.preventDefault();
+    const targetId = audit.assessmentId || audit.scanId || id;
+    if (!targetId) return;
+    setSavingEdit(true);
+    try {
+      const patch = {};
+      EDITABLE_FIELDS.forEach(({ key }) => {
+        patch[key] = { value: editDraft[key] ?? '' };
+      });
+      const updated = await updateInspectionDeclarationsInSQLite(targetId, {
+        declarations: patch,
+        category: categoryDraft || categoryDisplay,
+      });
+      setSqliteData(updated);
+      setIsEditModalOpen(false);
+      toast.success('Declarations updated and compliance re-evaluated in SQLite!');
+    } catch (err) {
+      toast.error(err?.message || 'Failed to update inspection declarations.');
+    } finally {
+      setSavingEdit(false);
     }
   };
 
@@ -267,6 +316,22 @@ export default function ComplianceResult() {
     );
   }
 
+  if (!complianceAssessment) {
+    return (
+      <div className="max-w-xl my-12 card p-6 text-center space-y-3 mx-auto">
+        <Package className="w-10 h-10 text-[var(--text-secondary)]/50 mx-auto" />
+        <h2 className="text-base font-bold text-[var(--text-primary)]">Inspection Assessment Not Found</h2>
+        <p className="text-xs text-[var(--text-secondary)]">
+          No persisted assessment record was found in SQLite for ID: <span className="font-mono">{id}</span>.
+        </p>
+        <div className="flex justify-center gap-2 pt-2">
+          <Link to="/history" className="btn btn-secondary btn-sm">Back to History</Link>
+          <Link to="/scan" className="btn btn-primary btn-sm">New Scan</Link>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="max-w-4xl animate-fade-in space-y-5">
       {/* Header */}
@@ -286,7 +351,7 @@ export default function ComplianceResult() {
             <p className="page-desc">Assessment ID: <strong className="font-mono text-[var(--text-primary)]">{audit.assessmentId || id || 'ASM-NEW'}</strong> · {scanDate}</p>
           </div>
         </div>
-        <div className="flex gap-2">
+        <div className="flex gap-2 flex-wrap">
           <button
             onClick={() => handleOpenEvidence(0)}
             className="btn btn-secondary btn-sm flex items-center gap-1.5 text-[var(--text-primary)] font-bold border-[var(--color-border)] hover:bg-[var(--bg-elevated)]"
@@ -294,6 +359,15 @@ export default function ComplianceResult() {
             <Eye className="w-4 h-4 text-[#0F766E] dark:text-[#2DD4BF]" />
             Inspect Visual Evidence ({mappedEvidenceList.length})
           </button>
+          <Button
+            id="edit-declarations-btn"
+            variant="secondary"
+            size="sm"
+            icon={Edit3}
+            onClick={handleOpenEditModal}
+          >
+            Correct Declarations
+          </Button>
           <Button
             id="download-report-btn"
             variant="primary"
@@ -303,6 +377,7 @@ export default function ComplianceResult() {
           >
             Download PDF Report
           </Button>
+          <EditableExportButtons targetId={audit.assessmentId || id} />
         </div>
       </div>
 
@@ -377,6 +452,7 @@ export default function ComplianceResult() {
 
       {/* Overall Screening Card */}
       <OverallStatusCard status={overallStatus || 'NEEDS_REVIEW'} summary={assessmentSummary} />
+      <InspectionReviewPanel key={audit.assessmentId || id} targetId={audit.assessmentId || id} overallStatus={overallStatus} />
 
       {/* Compliance Checklist Table with "View Evidence" Buttons */}
       <div className="card">
@@ -390,36 +466,35 @@ export default function ComplianceResult() {
           </span>
         </div>
 
-        <div className="overflow-x-auto -mx-6 px-6">
+        <div className="overflow-x-auto -mx-4 px-4 sm:-mx-6 sm:px-6">
           <table className="data-table text-xs">
             <thead>
               <tr>
                 <th>Requirement</th>
-                <th>Type & Severity</th>
-                <th>Extracted Value</th>
+                <th className="hidden lg:table-cell">Type &amp; Severity</th>
+                <th className="hidden md:table-cell">Extracted Value</th>
                 <th>Status</th>
-                <th>Confidence</th>
-                <th>Visual Evidence</th>
-                <th>Remarks / Legal Basis</th>
+                <th className="hidden sm:table-cell">Confidence</th>
+                <th>Evidence</th>
+                <th className="hidden 2xl:table-cell">Remarks / Legal Basis</th>
               </tr>
             </thead>
             <tbody>
               {(complianceResults || []).map((result, i) => {
                 const reqTypeLabel = result.ruleType || result.type || 'MANDATORY';
-                const severityLabel = result.severity || 'HIGH';
 
                 return (
                   <tr key={i} className={result.status === 'NOT_APPLICABLE' ? 'bg-[var(--bg-secondary)]/60 opacity-75' : ''}>
                     <td className="font-medium text-[var(--text-primary)]">
                       <div>{result.requirementName || result.ruleName || result.requirement}</div>
-                      <div className="text-[10px] text-[var(--text-secondary)] font-mono mt-0.5">{result.ruleReference || 'LM Rules 2011'}</div>
+                      <div className="text-[10px] text-[var(--text-secondary)] font-mono mt-0.5 hidden sm:block">{result.ruleReference || 'LM Rules 2011'}</div>
                     </td>
-                    <td>
+                    <td className="hidden lg:table-cell">
                       <span className="inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--color-border)]">
                         {reqTypeLabel}
                       </span>
                     </td>
-                    <td>
+                    <td className="hidden md:table-cell">
                       {getDisplayValue(result.extractedValue ?? result.value, '') ? (
                         <span className="text-[var(--text-primary)] font-mono text-[11px] font-bold">
                           {getDisplayValue(result.extractedValue ?? result.value)}
@@ -431,7 +506,7 @@ export default function ComplianceResult() {
                     <td>
                       <StatusBadge status={result.status} size="sm" />
                     </td>
-                    <td>
+                    <td className="hidden sm:table-cell">
                       <span className="font-mono text-xs font-semibold text-[var(--text-primary)]">
                         {Math.round((result.confidence || 0.95) * 100)}%
                       </span>
@@ -439,14 +514,15 @@ export default function ComplianceResult() {
                     <td>
                       <button
                         onClick={() => handleOpenEvidence(i)}
-                        className="btn btn-secondary btn-sm text-[11px] px-2 py-0.5 font-bold text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] border-[var(--color-border)]"
+                        className="btn btn-secondary btn-sm text-[11px] px-2 py-0.5 font-bold text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] border-[var(--color-border)] whitespace-nowrap"
                         title="Open bounding box viewer"
                       >
                         <Eye className="w-3.5 h-3.5 text-[#0F766E] dark:text-[#2DD4BF]" />
-                        View Evidence
+                        <span className="hidden sm:inline">View Evidence</span>
+                        <span className="sm:hidden">View</span>
                       </button>
                     </td>
-                    <td className="text-[11px] text-[var(--text-secondary)] max-w-[200px]">
+                    <td className="hidden 2xl:table-cell text-[11px] text-[var(--text-secondary)] max-w-[200px]">
                       {result.reason || result.remarks || 'Visual evidence verified'}
                     </td>
                   </tr>
@@ -464,6 +540,73 @@ export default function ComplianceResult() {
         evidenceList={mappedEvidenceList}
         initialIndex={selectedEvidenceIndex}
       />
+
+      {/* MANUAL DECLARATION CORRECTION MODAL */}
+      {isEditModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-950/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveDeclarationsEdit}
+            className="card w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden p-0"
+          >
+            <div className="px-5 py-4 border-b border-[var(--color-border)] flex items-center justify-between">
+              <div>
+                <h2 className="text-base font-bold text-[var(--text-primary)]">Correct Declarations &amp; Re-Evaluate</h2>
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Updates SQLite declarations, compliance assessment, and future PDF reports.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsEditModalOpen(false)}
+                className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="sm:col-span-2">
+                <label htmlFor="edit-category-select" className="block text-[11px] font-semibold text-[var(--text-secondary)] uppercase mb-1">
+                  Commodity Category (Ruleset Scope)
+                </label>
+                <select
+                  id="edit-category-select"
+                  value={categoryDraft}
+                  onChange={(ev) => setCategoryDraft(ev.target.value)}
+                  className="form-input text-xs font-semibold"
+                >
+                  {PRODUCT_CATEGORIES.map((cat) => (
+                    <option key={cat.id} value={cat.id}>
+                      {cat.name} ({cat.id})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {EDITABLE_FIELDS.map(({ key, label }) => (
+                <div key={key}>
+                  <label className="block text-[11px] font-semibold text-[var(--text-secondary)] uppercase mb-1">
+                    {label}
+                  </label>
+                  <input
+                    type="text"
+                    value={editDraft[key] ?? ''}
+                    onChange={(ev) => setEditDraft((prev) => ({ ...prev, [key]: ev.target.value }))}
+                    className="form-input text-xs"
+                    placeholder={`Enter ${label}`}
+                  />
+                </div>
+              ))}
+            </div>
+            <div className="px-5 py-3.5 border-t border-[var(--color-border)] flex justify-end gap-2 bg-[var(--bg-secondary)]">
+              <Button type="button" variant="secondary" size="sm" onClick={() => setIsEditModalOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" variant="primary" size="sm" loading={savingEdit} id="save-declarations-edit-btn">
+                Save &amp; Re-Evaluate
+              </Button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Legal Disclaimer */}
       <div className="p-4 bg-[var(--bg-secondary)] rounded-lg border border-[var(--color-border)] text-xs text-[var(--text-secondary)] leading-relaxed">

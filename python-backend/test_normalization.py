@@ -187,6 +187,42 @@ class TestPythonDataNormalization(unittest.TestCase):
         bad = self.client.post("/ocr/normalize", json={}, headers=self.auth_headers)
         self.assertEqual(bad.status_code, 400)
 
+    def test_phase3_batch_import_dates_qty_and_multiline_manufacturer(self):
+        # 1. Imported electrical commodity: 1 N net quantity must beat title 1.5L; Month & Year of Import; multiline importer + PIN
+        imp_text = (
+            "VoltEdge Electric Kettle 1.5L\n"
+            "Net Quantity: 1 N\n"
+            "MRP: Rs. 1499.00 (Incl. of all taxes)\n"
+            "Month & Year of Import: 08/2026\n"
+            "Country of Origin: Malaysia\n"
+            "Imported & Marketed by: VoltEdge India Pvt Ltd,\n\n"
+            "MG Road, Bengaluru-560001, Karnataka\n"
+            "Customer Care: support@voltedge.example | +918044556677"
+        )
+        parsed_imp = parse_ocr_declarations(imp_text)
+        self.assertEqual(parsed_imp["productName"]["value"], "VoltEdge Electric Kettle 1.5L")
+        self.assertEqual(parsed_imp["netQuantity"]["value"], "1 pcs")
+        self.assertEqual(parsed_imp["manufactureDate"]["value"], "08/2026")
+        self.assertEqual(parsed_imp["countryOfOrigin"]["value"], "Malaysia")
+        self.assertIn("Bengaluru-560001", parsed_imp["manufacturer"]["value"] or "")
+
+        # 2. Cosmetics & Beverage: Batch No, Lot No, Pkg. Date, Use Before
+        cos_text = (
+            "GlowPure Herbal Face Cream\n"
+            "Net Volume: 100 ml\n"
+            "MRP: Rs. 299.00 (Incl. of all taxes)\n"
+            "Batch No: GP-402\n"
+            "Pkg. Date: 10/2026\n"
+            "Use Before: 09/2028\n"
+            "Manufactured by: GlowPure Botanics Pvt Ltd,\n\n"
+            "Plot 14, Hadapsar, Pune-411001, Maharashtra"
+        )
+        parsed_cos = parse_ocr_declarations(cos_text)
+        self.assertEqual(parsed_cos["batchNumber"]["value"], "Batch No: GP-402")
+        self.assertEqual(parsed_cos["manufactureDate"]["value"], "10/2026")
+        self.assertEqual(parsed_cos["expiryDate"]["value"], "09/2028")
+        self.assertIn("Pune-411001", parsed_cos["manufacturer"]["value"] or "")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -1,14 +1,14 @@
-﻿import { useState, useCallback, useEffect, useRef } from 'react';
+import { useState, useCallback, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Camera, Upload, Info, AlertCircle, CheckCircle, Edit3, PlayCircle, ArrowRight, Layers, Sparkles, PackageCheck, PlusCircle, Trash2, QrCode, ShieldAlert, AlertTriangle } from 'lucide-react';
-import { UploadBox, CaptureBox } from '../components/ui/UploadBox';
+import { Camera, Upload, Info, AlertCircle, CheckCircle, PlayCircle, ArrowRight, PackageCheck, ShieldAlert, AlertTriangle } from 'lucide-react';
+import { UploadBox } from '../components/ui/UploadBox';
 import LiveCameraScanner from '../components/camera/LiveCameraScanner';
 import { ProgressStepper, ConfidenceBar } from '../components/ui/ProgressStepper';
 import Button from '../components/ui/Button';
 import ImageGallery from '../components/evidence/ImageGallery';
 import { useOCR } from '../hooks/useOCR';
 import { PRODUCT_CATEGORIES, detectCategoryFromText } from '../services/ruleEngine/productCategories';
-import { findMatchingProducts } from '../services/products/productMatcher';
+import { scoreProductMatches } from '../services/products/productMatcher';
 import {
   analyzeImageQuality,
   collectImageQualityWarnings,
@@ -19,6 +19,7 @@ import { preprocessImage, evaluateOcrSharpenRetry, shouldRunSharpenRetry, rotate
 import { runPythonOcrPipeline } from '../services/ocr/pythonOcrPipelineService';
 import {
   evaluateComplianceWithPython,
+  fetchProductsFromSQLite,
   persistInspectionToSQLite,
 } from '../services/compliance/pythonComplianceService';
 import { detectBarcodes } from '../services/barcode/barcodeService';
@@ -31,11 +32,8 @@ import {
   clearActiveScanSession,
   createSerializableImageThumbnail,
 } from '../services/inspection/scanSessionService';
-import { saveProduct } from '../services/repositories/productRepository';
-import { createScan } from '../services/repositories/scanRepository';
-import { saveAssessment } from '../services/repositories/assessmentRepository';
-import { saveEvidenceItems } from '../services/repositories/evidenceRepository';
 import { useAuth } from '../contexts/AuthContext';
+import { getUiPreferences } from '../services/preferences/uiPreferences';
 import toast from 'react-hot-toast';
 
 const PROCESS_STEPS = [
@@ -65,6 +63,7 @@ const FIELD_LABELS = {
   manufactureDate: 'Manufacturing Date',
   expiryDate: 'Best Before / Expiry Date',
   consumerCare: 'Consumer Care Details',
+  batchNumber: 'Batch / Lot Number',
   countryOfOrigin: 'Country of Origin',
   unitSalePrice: 'Unit Sale Price (USP)',
 };
@@ -87,15 +86,15 @@ export default function ScanProduct() {
   const [barcodeResults, setBarcodeResults] = useState([]);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [combinedRawText, setCombinedRawText] = useState('');
-  const [preprocessMode, setPreprocessMode] = useState('python_opencv'); // 'python_opencv' | 'browser_js'
+  const [preprocessMode, setPreprocessMode] = useState(() => getUiPreferences().defaultOcrEngine); // 'python_opencv' | 'browser_js'
   const [pythonBackendError, setPythonBackendError] = useState(null);
   const [preprocessReport, setPreprocessReport] = useState([]);
   const [isSubmittingCompliance, setIsSubmittingCompliance] = useState(false);
   const [complianceSubmitError, setComplianceSubmitError] = useState(null);
   const pendingSubmissionRef = useRef(null);
 
-  const { processing, ocrResult, error, stage, startScan, runCompliance, reset } = useOCR();
-  const { user } = useAuth();
+  const { processing, ocrResult, error, stage, startScan, reset } = useOCR();
+  const { user, demoAuthEnabled } = useAuth();
   const navigate = useNavigate();
 
   // Track all created blob URLs to ensure clean lifecycle revocation and prevent browser memory leaks
@@ -110,7 +109,9 @@ export default function ScanProduct() {
     if (activeAbortRef.current) {
       try {
         activeAbortRef.current.abort();
-      } catch (_) {}
+      } catch {
+        // Ignore abort controller errors during cancellation
+      }
       activeAbortRef.current = null;
     }
   }, []);
@@ -129,7 +130,9 @@ export default function ScanProduct() {
     if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
       try {
         URL.revokeObjectURL(url);
-      } catch (_) {}
+      } catch {
+        // Ignore blob URL revocation error
+      }
     }
     createdBlobUrlsRef.current.delete(url);
   }, []);
@@ -139,7 +142,9 @@ export default function ScanProduct() {
       createdBlobUrlsRef.current.forEach(url => {
         try {
           URL.revokeObjectURL(url);
-        } catch (_) {}
+        } catch {
+          // Ignore blob URL revocation error
+        }
       });
     }
     createdBlobUrlsRef.current.clear();
@@ -155,8 +160,15 @@ export default function ScanProduct() {
   }, [cancelActiveScan]);
 
   const handleAddImage = useCallback(async (file, imageType = nextImageType, isDemoPreset = false) => {
-    const imageId = `IMG-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
     const quality = await analyzeImageQuality(file);
+    if (quality?.metrics?.isUnavailable) {
+      const msg = `Unable to decode "${file?.name || 'uploaded file'}". File may be corrupted or not a supported image.`;
+      setPythonBackendError(msg);
+      toast.error(msg);
+      return null;
+    }
+
+    const imageId = `IMG-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
     const previewDataUrl = await createSerializableImageThumbnail(file, 600, 0.75);
     const preview = registerManagedImage(imageId, file, previewDataUrl) || createTrackedBlobUrl(file);
 
@@ -183,7 +195,7 @@ export default function ScanProduct() {
     }
     toast.success(`Added ${imageType} (${quality.quality} quality)`);
     return imageObj;
-  }, [nextImageType]);
+  }, [nextImageType, createTrackedBlobUrl]);
 
   // Restore active scan session from sessionStorage on mount (BUG-01)
   useEffect(() => {
@@ -244,6 +256,7 @@ export default function ScanProduct() {
   };
 
   const handleSelectPreset = (sample) => {
+    if (!demoAuthEnabled) return;
     revokeAllTrackedBlobUrls();
     const dummyFile = new File(['sample content'], sample.file, { type: 'image/png' });
     if (sample.category) {
@@ -274,6 +287,12 @@ export default function ScanProduct() {
     const nextImages = labelImages.filter((img, idx) => img.imageId !== idOrIdx && idx !== idOrIdx);
     setLabelImages(nextImages);
     setQualityWarnings(collectImageQualityWarnings(nextImages));
+    if (nextImages.length === 0) {
+      setPythonBackendError(null);
+      setComplianceSubmitError(null);
+      setUnreadableGuidance(null);
+      setFusionResult(null);
+    }
     toast.success('Label image removed');
   };
 
@@ -547,15 +566,21 @@ export default function ScanProduct() {
         }
       }
 
-      // Match existing products if productName extracted
+      // Match existing SQLite products if productName extracted
       if (primaryName) {
-        const matches = findMatchingProducts({
-          productName: primaryName,
-          categoryId: selectedCategory,
-        });
-        setMatchedProducts(matches);
-        if (matches.length > 0) {
-          setSelectedProductId(matches[0].product.productId);
+        try {
+          const sqliteProducts = await fetchProductsFromSQLite({ search: primaryName });
+          if (!isScanCurrent()) return;
+          const matches = scoreProductMatches(
+            { productName: primaryName, categoryId: selectedCategory },
+            sqliteProducts
+          );
+          setMatchedProducts(matches);
+          if (matches.length > 0) {
+            setSelectedProductId(matches[0].product.productId);
+          }
+        } catch {
+          // Non-fatal: new product will be registered on compliance save
         }
       }
     } finally {
@@ -566,13 +591,6 @@ export default function ScanProduct() {
         }
       }
     }
-  };
-
-  const handleAutoDetectCategory = () => {
-    const productName = editedData?.productName?.value || fusionResult?.unifiedData?.productName?.value || '';
-    const detected = detectCategoryFromText(combinedRawText || productName, productName);
-    setSelectedCategory(detected.id);
-    toast.success(`Auto-detected Category: ${detected.name}`);
   };
 
   const handleFieldEdit = (key, val) => {
@@ -602,6 +620,10 @@ export default function ScanProduct() {
 
   const handleRunCompliance = async () => {
     if (isSubmittingCompliance) return;
+    if (labelImages.some(image => image.isDemoPreset)) {
+      toast.error('Demo presets are simulations. Upload real label photos to save an inspection.');
+      return;
+    }
     setComplianceSubmitError(null);
     setIsSubmittingCompliance(true);
     setAnalysisProgress({ stepIndex: 7, stepName: PROCESS_STEPS[7] });
@@ -721,6 +743,7 @@ export default function ScanProduct() {
         images: labelImages,
         declarations: finalNormalizedDeclarations,
         assessment: assessmentPayload,
+        imageQualityContext,
         actor: {
           userId: user?.id || user?.uid || null,
           userName: user?.name || 'Inspector',
@@ -741,6 +764,14 @@ export default function ScanProduct() {
       }));
 
       toast.success('Compliance evaluation & SQLite persistence complete!');
+      if (
+        saved?.assessment?.overallStatus === 'NON_COMPLIANT' &&
+        getUiPreferences().nonComplianceAlerts
+      ) {
+        toast.error('Non-Compliance Alert: Mandatory Legal Metrology declaration(s) failed.', {
+          duration: 4500,
+        });
+      }
 
       navigate(`/result/${saved.assessment.assessmentId}`, {
         state: {
@@ -791,7 +822,7 @@ export default function ScanProduct() {
       </div>
 
       {/* Quick Test Demo Samples */}
-      {stage === 'idle' && labelImages.length === 0 && (
+      {demoAuthEnabled && stage === 'idle' && labelImages.length === 0 && (
         <div className="bg-[var(--bg-card)] border border-[var(--color-border)] rounded-lg p-4">
           <div className="flex items-center justify-between flex-wrap gap-2 mb-2.5">
             <span className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
@@ -869,18 +900,20 @@ export default function ScanProduct() {
                 </select>
               </div>
 
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-semibold text-[var(--text-secondary)]">Label Type:</span>
-                <select
-                  value={nextImageType}
-                  onChange={e => setNextImageType(e.target.value)}
-                  className="form-input text-xs font-semibold text-[var(--text-primary)] py-1.5 px-2.5 bg-[var(--bg-main)] border-[var(--color-border)]"
-                >
-                  {LABEL_TYPES.map(type => (
-                    <option key={type} value={type}>{type}</option>
-                  ))}
-                </select>
-              </div>
+              {activeTab === 'upload' && (
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold text-[var(--text-secondary)]">Label Type:</span>
+                  <select
+                    value={nextImageType}
+                    onChange={e => setNextImageType(e.target.value)}
+                    className="form-input text-xs font-semibold text-[var(--text-primary)] py-1.5 px-2.5 bg-[var(--bg-main)] border-[var(--color-border)]"
+                  >
+                    {LABEL_TYPES.map(type => (
+                      <option key={type} value={type}>{type}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
             </div>
           </div>
 
@@ -1019,10 +1052,14 @@ export default function ScanProduct() {
                     No Genuine Packaged Commodity Declarations Detected
                   </h3>
                   <p className="text-xs text-[var(--text-secondary)] mt-1">
-                    The camera snapshot does not appear to contain a readable packaged product or statutory declarations (such as MRP, Net Quantity, Brand Name, or Manufacturer).
+                    {activeTab === 'camera'
+                      ? 'The camera snapshot does not appear to contain a readable packaged product or statutory declarations (such as MRP, Net Quantity, Brand Name, or Manufacturer).'
+                      : 'The uploaded label image does not appear to contain a readable packaged product or statutory declarations (such as MRP, Net Quantity, Brand Name, or Manufacturer).'}
                   </p>
                   <p className="text-xs text-[var(--text-primary)] mt-1.5 font-semibold">
-                    👉 <strong>Action Required:</strong> Point the camera directly at a real product packet (such as Tata Salt, Soap, Oil, Rice) with clear lighting, or enter the values manually below.
+                    👉 <strong>Action Required:</strong> {activeTab === 'camera'
+                      ? 'Point the camera directly at a real product packet with clear lighting, or enter the values manually below.'
+                      : 'Upload a clearer product label photograph with good lighting, or enter the values manually below.'}
                   </p>
                 </div>
               </div>
@@ -1059,16 +1096,35 @@ export default function ScanProduct() {
             </div>
           )}
 
-          {/* Extracted Declaration Table */}
+            {/* Extracted Declaration Table */}
           <div className="card">
-            <div className="flex items-start justify-between mb-4 flex-wrap gap-2">
+            <div className="flex items-start justify-between mb-4 flex-wrap gap-3">
               <div>
                 <h2 className="section-title text-base">Fused Product Declaration Data</h2>
                 <p className="section-subtitle">Multi-image unified declaration extracted values and visual evidence mapping.</p>
               </div>
-              <Button variant="secondary" size="sm" icon={Camera} onClick={handleClear}>
-                Scan New Commodity
-              </Button>
+              <div className="flex items-center gap-2 flex-wrap">
+                <div className="flex items-center gap-1.5">
+                  <label htmlFor="scan-category-select" className="text-xs font-semibold text-[var(--text-secondary)]">
+                    Category:
+                  </label>
+                  <select
+                    id="scan-category-select"
+                    value={selectedCategory}
+                    onChange={(e) => setSelectedCategory(e.target.value)}
+                    className="form-input text-xs font-semibold text-[var(--text-primary)] py-1.5 px-2.5 bg-[var(--bg-main)] border-[var(--color-border)]"
+                  >
+                    {PRODUCT_CATEGORIES.map((cat) => (
+                      <option key={cat.id} value={cat.id}>
+                        {cat.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <Button variant="secondary" size="sm" icon={Camera} onClick={handleClear}>
+                  Scan New Commodity
+                </Button>
+              </div>
             </div>
 
             {preprocessReport.length > 0 && (
@@ -1123,7 +1179,7 @@ export default function ScanProduct() {
                   ? ''
                   : onlinePrice
                     ? `Online app price ${onlinePrice} — enter printed MRP if shown`
-                    : 'Not detected — enter manually if visible';
+                    : 'Not detected — enter manually';
 
                 return (
                   <div key={key} className={`py-3 grid grid-cols-1 sm:grid-cols-5 gap-2 sm:gap-4 items-center ${isConflict ? 'bg-red-50 dark:bg-red-950/50 p-2 rounded' : ''}`}>

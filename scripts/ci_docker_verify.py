@@ -295,13 +295,13 @@ def _run_ocr_and_compliance_flow(base_url: str, token: str) -> Tuple[Dict[str, A
     n_status, normalized = _http_json(
         "POST",
         f"{base_url}/ocr/normalize",
-        payload={"extractedData": parsed.get("unifiedData") or {}},
+        payload={"declarations": parsed.get("unifiedData") or {}},
         headers=auth_headers,
     )
     if n_status != 200 or not normalized.get("success"):
         raise AssertionError(f"/ocr/normalize failed: status={n_status} body={normalized}")
 
-    norm_data = normalized.get("normalizedData") or {}
+    norm_data = normalized.get("normalized") or {}
     c_status, assessment = _http_json(
         "POST",
         f"{base_url}/compliance/evaluate",

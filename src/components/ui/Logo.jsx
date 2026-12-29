@@ -1,5 +1,3 @@
-import React from 'react';
-
 /**
  * NetQ Check Logo Component
  * Concept: Minimal geometric box/package + checkmark + subtle "Q" loop in Deep Teal & Blue

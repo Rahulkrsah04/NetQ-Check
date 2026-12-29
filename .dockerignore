@@ -30,3 +30,10 @@ python-backend/uploads
 python-backend/test_*.py
 python-backend/benchmark_*.py
 benchmark_*.py
+
+.venv
+venv
+**/*.db
+**/*.db-*
+PROJECT_SUMMARY.md
+docs

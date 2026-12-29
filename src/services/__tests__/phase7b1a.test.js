@@ -9,7 +9,7 @@
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { processImage, ocrService } from '../ocrService.js';
+import { processImage } from '../ocrService.js';
 import { fuseMultiImageScan } from '../inspection/dataFusionService.js';
 import { jsPDF } from 'jspdf';
 

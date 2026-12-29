@@ -43,7 +43,7 @@ export function validateMRP(rawValue, parsedDetails = null) {
 /**
  * Validate Unit Sale Price (USP) per unit rate
  */
-export function validateUSP(rawValue, parsedDetails = null) {
+export function validateUSP(rawValue) {
   const presence = validatePresence(rawValue);
   if (!presence.isValid) return presence;
 
@@ -90,8 +90,8 @@ export function validateDate(rawValue, parsedDetails = null) {
   const hasParsed = parsedDetails?.month && parsedDetails?.year;
   const dateMatch =
     hasParsed ||
-    str.match(/(?:\d{2}[\/\-]\d{4})|(?:\d{2}[\/\-]\d{2})/) ||
-    str.match(/\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s*[\/\-\s]\s*\d{2,4}\b/i);
+    str.match(/(?:\d{2}[/-]\d{4})|(?:\d{2}[/-]\d{2})/) ||
+    str.match(/\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s*[/\-\s]\s*\d{2,4}\b/i);
 
   if (!dateMatch) {
     return { isValid: false, reason: 'Date declaration format invalid. Standard MM/YYYY or MMM/YY required under Rule 6(1)(d)' };
@@ -139,7 +139,7 @@ export function validatePhone(rawValue, parsedDetails = null) {
   }
 
   // Direct normalized check (when rawValue is primarily the contact number)
-  const clean = str.replace(/[\s\-\(\)\.:\/]/g, '');
+  const clean = str.replace(/[\s\-().:/]/g, '');
   const isCleanTollFree = /^1[89]\d{2}\d{6,7}$/.test(clean);
   const isCleanMobile = /^(?:\+?91|0)?[6-9]\d{9}$/.test(clean);
   const isCleanLandline = /^0\d{9,10}$/.test(clean);
@@ -189,7 +189,7 @@ export function validateCurrency(rawValue) {
 /**
  * Handler for manual physical gauge review
  */
-export function validateManualReview(rawValue) {
+export function validateManualReview() {
   return { isValid: true, isManualReview: true, reason: 'Requires physical gauge measurement by Legal Metrology inspection officer' };
 }
 

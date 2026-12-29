@@ -195,7 +195,7 @@ export async function runPhase7B2Tests() {
     } finally {
       const generatedFile = path.join(projectRoot, 'NetQCheck_ScreeningReport_SCN-TEST-7B2.pdf');
       if (fs.existsSync(generatedFile)) {
-        try { fs.unlinkSync(generatedFile); } catch (_) {}
+        try { fs.unlinkSync(generatedFile); } catch { /* best-effort cleanup; failure is non-fatal */ }
       }
     }
   });

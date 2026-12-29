@@ -241,7 +241,10 @@ def extract_words_and_lines_capi(
     if not ptr:
         return [], []
     try:
-        tsv_text = ctypes.cast(ptr, ctypes.c_char_p).value.decode("utf-8", errors="replace")
+        raw_cstr = ctypes.cast(ptr, ctypes.c_char_p).value
+        if raw_cstr is None:
+            return [], []
+        tsv_text = raw_cstr.decode("utf-8", errors="replace")
     finally:
         lib.TessDeleteText(ptr)
 

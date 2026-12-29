@@ -17,6 +17,8 @@ MAX_FILE_BYTES = 10 * 1024 * 1024  # 10 MB
 MIN_LONGEST_DIM = 1350
 UPSCALE_TARGET_DIM = 1800
 MAX_LONGEST_DIM = 1800
+MAX_DECODED_DIM = 12000
+MAX_DECODED_PIXELS = 40_000_000
 
 ALLOWED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff"}
 
@@ -58,6 +60,10 @@ def validate_and_decode(image_bytes: bytes, filename: str = "") -> np.ndarray:
     height, width = decoded.shape[:2]
     if width < 16 or height < 16:
         raise ImageValidationError(f"Image dimensions ({width}x{height}) are too small for OCR.")
+    if width > MAX_DECODED_DIM or height > MAX_DECODED_DIM or (width * height) > MAX_DECODED_PIXELS:
+        raise ImageValidationError(
+            f"Image dimensions ({width}x{height}) exceed safe processing limits ({MAX_DECODED_DIM}px max edge)."
+        )
 
     return decoded
 

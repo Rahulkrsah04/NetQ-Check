@@ -40,7 +40,7 @@ export async function createSerializableImageThumbnail(fileOrBlob, maxDim = 600,
           const dataUrl = canvas.toDataURL('image/jpeg', quality);
           if (createdBlobUrl) URL.revokeObjectURL(tempUrl);
           resolve(dataUrl);
-        } catch (_) {
+        } catch {
           if (createdBlobUrl) URL.revokeObjectURL(tempUrl);
           resolve(null);
         }
@@ -50,7 +50,7 @@ export async function createSerializableImageThumbnail(fileOrBlob, maxDim = 600,
         resolve(null);
       };
       img.src = tempUrl;
-    } catch (_) {
+    } catch {
       resolve(null);
     }
   });
@@ -75,7 +75,7 @@ export function dataUrlToBlob(dataUrl, fileName = 'staged_label.jpg') {
       array[i] = binary.charCodeAt(i);
     }
     return new File([array], fileName, { type: mime });
-  } catch (_) {
+  } catch {
     return new File(['placeholder'], fileName, { type: 'image/jpeg' });
   }
 }
@@ -169,7 +169,7 @@ export function clearActiveScanSession() {
   if (typeof sessionStorage === 'undefined') return;
   try {
     sessionStorage.removeItem(SESSION_STORAGE_KEY);
-  } catch (_) {}
+  } catch { /* best-effort cleanup; failure is non-fatal */ }
 }
 
 /**
@@ -183,7 +183,7 @@ export function hasActiveScanSession() {
     if (!raw) return false;
     const data = JSON.parse(raw);
     return Boolean(data?.labelImages?.length > 0);
-  } catch (_) {
+  } catch {
     return false;
   }
 }

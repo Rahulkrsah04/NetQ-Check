@@ -56,8 +56,7 @@ export default function LoginPage() {
         toast.success('Inspector account created successfully!');
         navigate('/dashboard');
       } else {
-        toast.success('Please contact your administrator to reset server credentials.');
-        setMode('login');
+        setError('Self-service email password reset is disabled in this environment (no SMTP email service configured). Please contact your System Administrator.');
       }
     } catch (err) {
       setError(err.message || 'An error occurred. Please try again.');
@@ -107,7 +106,7 @@ export default function LoginPage() {
               ? 'Sign in to continue to NetQ Check'
               : mode === 'register'
                 ? 'Fill in the details below to get started'
-                : "Enter your email and we'll send a reset link"}
+                : 'Self-service email reset is unavailable (no SMTP email server configured). Contact your System Administrator.'}
           </p>
         </div>
 
@@ -310,6 +309,8 @@ export default function LoginPage() {
             </>
           ) : (
             <button
+              type="button"
+              id="back-to-login-btn"
               onClick={() => { setMode('login'); setError(''); }}
               className="text-[#0F766E] dark:text-[#2DD4BF] font-medium hover:underline"
             >

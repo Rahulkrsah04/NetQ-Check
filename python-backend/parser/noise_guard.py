@@ -5,8 +5,23 @@ safety checks for NetQ Check Phase 10C.
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any, Dict, Optional
+
+
+def safe_parse_float(raw_value: Any) -> Optional[float]:
+    """Parse numeric OCR strings safely; return None for empty or malformed punctuation like ',' or '..'."""
+    if raw_value is None:
+        return None
+    cleaned = re.sub(r"[,\s]+", "", str(raw_value))
+    if not cleaned:
+        return None
+    try:
+        parsed = float(cleaned)
+    except (TypeError, ValueError):
+        return None
+    return parsed if math.isfinite(parsed) else None
 
 VALID_SHORT_BRAND_RE = re.compile(r"^[A-Z0-9][A-Z0-9&]{1,3}$")
 
@@ -212,6 +227,14 @@ def assess_declaration_value_quality(
 
     if field_key == "countryOfOrigin":
         return {"isValid": True, "needsReview": 0 < conf < 0.75, "reason": None}
+
+    if field_key == "batchNumber":
+        has_alnum = bool(re.search(r"[a-zA-Z0-9]{2,}", text))
+        return {
+            "isValid": has_alnum,
+            "needsReview": (0 < conf < 0.75) if has_alnum else False,
+            "reason": None if has_alnum else "insufficient_batch_content",
+        }
 
     if field_key == "consumerCare":
         has_complete_email = bool(COMPLETE_EMAIL_RE.search(text))

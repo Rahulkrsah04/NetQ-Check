@@ -15,7 +15,6 @@ import {
   DEMO_USERS,
   ROLES,
 } from '../services/auth/authService';
-import { recordAuditLog } from '../services/audit/auditService';
 import toast from 'react-hot-toast';
 
 const AuthContext = createContext(null);
@@ -65,7 +64,6 @@ export function AuthProvider({ children }) {
     setUser(authenticated);
     setBackendReachable(true);
     setAuthNotice(null);
-    recordAuditLog('LOGIN', 'USER', authenticated.uid, { email: authenticated.email, role: authenticated.role }, authenticated);
     return authenticated;
   };
 
@@ -74,7 +72,6 @@ export function AuthProvider({ children }) {
     setUser(authenticated);
     setBackendReachable(true);
     setAuthNotice(null);
-    recordAuditLog('LOGIN', 'USER', authenticated.uid, { email: authenticated.email, role: authenticated.role, mode: 'demo' }, authenticated);
     return authenticated;
   };
 
@@ -83,7 +80,6 @@ export function AuthProvider({ children }) {
     setUser(newUser);
     setBackendReachable(true);
     setAuthNotice(null);
-    recordAuditLog('REGISTER', 'USER', newUser.uid, { email: newUser.email, role: newUser.role }, newUser);
     return newUser;
   };
 
@@ -98,7 +94,6 @@ export function AuthProvider({ children }) {
     try {
       const updated = await switchServerRole(newRole);
       setUser(updated);
-      recordAuditLog('ROLE_SWITCHED', 'USER', user.uid, { previousRole: user.role, newRole }, updated);
       toast.success(`Active authority role switched to ${newRole}`);
       return true;
     } catch (err) {
@@ -108,9 +103,6 @@ export function AuthProvider({ children }) {
   };
 
   const logout = () => {
-    if (user) {
-      recordAuditLog('LOGOUT', 'USER', user.uid, { email: user.email }, user);
-    }
     logoutUser();
     setAuthNotice(null);
     setUser(null);
@@ -145,6 +137,7 @@ export function AuthProvider({ children }) {
   );
 }
 
+// eslint-disable-next-line react-refresh/only-export-components -- context hook and provider intentionally share the same module.
 export function useAuth() {
   const ctx = useContext(AuthContext);
   if (!ctx) throw new Error('useAuth must be used within AuthProvider');

@@ -38,8 +38,15 @@ MIME_TO_EXTENSION = {
 }
 
 
+MAX_IMAGE_UPLOAD_BYTES = 12 * 1024 * 1024  # 12 MB per uploaded image file
+
+
 class PersistenceValidationError(ValueError):
     """Raised when incoming inspection or image data fails validation."""
+
+
+class UnauthorizedRecordError(PermissionError):
+    """Raised when a scoped user tries to link or modify another user's record."""
 
 
 class DuplicateInspectionError(ValueError):
@@ -195,6 +202,23 @@ def _normalize_declarations_list(scan_id: str, declarations_input: Any) -> List[
     return items
 
 
+def _detect_image_extension_from_bytes(image_bytes: bytes) -> Optional[str]:
+    """Verify binary image signature via magic bytes so non-image payloads cannot be written."""
+    if len(image_bytes) < 4:
+        return None
+    if image_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ".png"
+    if image_bytes.startswith(b"\xff\xd8\xff"):
+        return ".jpg"
+    if len(image_bytes) >= 12 and image_bytes[:4] == b"RIFF" and image_bytes[8:12] == b"WEBP":
+        return ".webp"
+    if image_bytes.startswith(b"BM"):
+        return ".bmp"
+    if image_bytes.startswith((b"II*\x00", b"MM\x00*")):
+        return ".tiff"
+    return None
+
+
 def _write_image_to_disk(
     uploads_dir: Path,
     scan_id: str,
@@ -205,10 +229,20 @@ def _write_image_to_disk(
 ) -> Tuple[Path, str]:
     if not image_bytes:
         raise PersistenceValidationError(f"Uploaded image '{image_id}' is empty.")
+    if len(image_bytes) > MAX_IMAGE_UPLOAD_BYTES:
+        raise PersistenceValidationError(
+            f"Uploaded image '{image_id}' exceeds the {MAX_IMAGE_UPLOAD_BYTES // (1024 * 1024)} MB per-file limit."
+        )
+
+    detected_ext = _detect_image_extension_from_bytes(image_bytes)
+    if detected_ext is None:
+        raise PersistenceValidationError(
+            f"Uploaded image '{image_id}' is corrupted or not a supported PNG, JPG, WEBP, BMP, or TIFF image."
+        )
 
     safe_scan = _sanitize_segment(scan_id, "scan")
     safe_img = _sanitize_segment(image_id, "img")
-    ext = _resolve_extension(filename, content_type)
+    ext = detected_ext or _resolve_extension(filename, content_type)
     scan_dir = (uploads_dir / safe_scan).resolve()
     if uploads_dir not in scan_dir.parents and scan_dir != uploads_dir:
         raise PersistenceValidationError("Invalid scan upload directory.")
@@ -245,6 +279,7 @@ def save_complete_inspection(
     *,
     db_manager: Optional[DatabaseManager] = None,
     uploads_dir: Optional[Path] = None,
+    owner_scope_uid: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Atomically persist product, scan, on-disk images, declarations,
@@ -338,14 +373,25 @@ def save_complete_inspection(
             file_path_str = str(disk_path)
             file_name = orig_name or meta.get("fileName") or disk_path.name
         else:
-            file_path_str = str(meta.get("filePath") or meta.get("file_path") or "")
+            file_path_str = str(meta.get("filePath") or meta.get("file_path") or "").strip()
             if not file_path_str or file_path_str.startswith("data:") or file_path_str.startswith("blob:"):
                 _cleanup_written_files(written_paths, img_root)
                 raise PersistenceValidationError(
                     f"Image '{image_id}' must be uploaded as binary file data (data:/blob: URLs are not permitted)."
                 )
+            expected_scan_dir = (img_root / _sanitize_segment(scan_id, "scan")).resolve()
+            resolved_existing = Path(file_path_str).expanduser().resolve()
+            if (
+                (expected_scan_dir not in resolved_existing.parents)
+                or not resolved_existing.is_file()
+            ):
+                _cleanup_written_files(written_paths, img_root)
+                raise PersistenceValidationError(
+                    f"Image '{image_id}' must reference a binary upload belonging to scan '{scan_id}'."
+                )
+            file_path_str = str(resolved_existing)
             sha256 = meta.get("sha256")
-            file_name = meta.get("fileName") or meta.get("file_name") or Path(file_path_str).name
+            file_name = meta.get("fileName") or meta.get("file_name") or resolved_existing.name
 
         image_rows.append(
             {
@@ -449,6 +495,15 @@ def save_complete_inspection(
                 first_thumb = image_rows[0]["file_path"] if image_rows else product_input.get("thumbnailPath")
 
                 if existing_prod:
+                    if owner_scope_uid:
+                        foreign_scan = conn.execute(
+                            "SELECT 1 FROM scans WHERE product_id = ? AND COALESCE(user_id, '') != ? LIMIT 1",
+                            (product_id, str(owner_scope_uid)),
+                        ).fetchone()
+                        if foreign_scan is not None:
+                            raise UnauthorizedRecordError(
+                                f"Inspector is not authorized to update product '{product_id}'."
+                            )
                     new_total = int(existing_prod["total_scans"] or 0) + 1
                     conn.execute(
                         """
@@ -654,6 +709,7 @@ def list_inspections(
     search: str = "",
     category: str = "ALL",
     status: str = "ALL",
+    user_id: Optional[str] = None,
     limit: int = 200,
     db_manager: Optional[DatabaseManager] = None,
 ) -> List[Dict[str, Any]]:
@@ -661,6 +717,9 @@ def list_inspections(
     clauses: List[str] = []
     params: List[Any] = []
 
+    if user_id:
+        clauses.append("s.user_id = ?")
+        params.append(str(user_id))
     if category and category != "ALL":
         clauses.append("s.category = ?")
         params.append(category)
@@ -903,7 +962,15 @@ def get_image_record(
     img_root = uploads_dir or get_uploads_dir()
     conn = db.connect()
     try:
-        row = conn.execute("SELECT * FROM images WHERE image_id = ?", (image_id,)).fetchone()
+        row = conn.execute(
+            """
+            SELECT i.*, s.user_id AS owner_user_id
+            FROM images i
+            JOIN scans s ON s.scan_id = i.scan_id
+            WHERE i.image_id = ?
+            """,
+            (image_id,),
+        ).fetchone()
         if not row:
             return None
         file_path = Path(row["file_path"]).resolve()
@@ -914,6 +981,8 @@ def get_image_record(
         ext = file_path.suffix.lower()
         return {
             "imageId": row["image_id"],
+            "scanId": row["scan_id"],
+            "ownerUserId": row["owner_user_id"],
             "filePath": str(file_path),
             "fileName": row["file_name"] or file_path.name,
             "mimeType": ALLOWED_IMAGE_EXTENSIONS.get(ext, "application/octet-stream"),
@@ -1127,6 +1196,76 @@ def migrate_legacy_localstorage(
             ),
         )
 
+        # Optional legacy reports & audit logs migration (strictly idempotent)
+        legacy_reports = payload.get("reports") if isinstance(payload.get("reports"), list) else []
+        for rep in legacy_reports:
+            if not isinstance(rep, dict):
+                continue
+            rid = str(rep.get("reportId") or rep.get("id") or "").strip()
+            sid = str(rep.get("scanId") or "").strip()
+            aid = str(rep.get("assessmentId") or "").strip()
+            if not rid or not sid:
+                continue
+            rep_exists = conn.execute("SELECT 1 FROM reports WHERE report_id = ?", (rid,)).fetchone()
+            if rep_exists:
+                continue
+            if not aid:
+                asm_row = conn.execute("SELECT assessment_id FROM compliance_assessments WHERE scan_id = ?", (sid,)).fetchone()
+                aid = str(asm_row["assessment_id"]) if asm_row else ""
+            if not aid:
+                continue
+            scan_row = conn.execute("SELECT product_id FROM scans WHERE scan_id = ?", (sid,)).fetchone()
+            asm_valid = conn.execute("SELECT 1 FROM compliance_assessments WHERE assessment_id = ?", (aid,)).fetchone()
+            if not scan_row or not asm_valid:
+                continue
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO reports (
+                    report_id, assessment_id, scan_id, product_id,
+                    generated_by, generated_by_id, title, pdf_path, pdf_sha256, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rid,
+                    aid,
+                    sid,
+                    scan_row["product_id"],
+                    str(rep.get("generatedBy") or actor.get("userName") or "Inspector"),
+                    None,
+                    str(rep.get("title") or f"Compliance Inspection Report - {sid}"),
+                    None,
+                    None,
+                    rep.get("createdAt") or now,
+                ),
+            )
+
+        legacy_audit = payload.get("auditLogs") if isinstance(payload.get("auditLogs"), list) else []
+        for log_item in legacy_audit[:500]:
+            if not isinstance(log_item, dict):
+                continue
+            log_id = str(log_item.get("auditId") or "").strip()
+            if not log_id:
+                continue
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO audit_logs (
+                    audit_id, user_id, user_name, user_role,
+                    action, entity_type, entity_id, metadata_json, timestamp
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    log_id,
+                    None,
+                    str(log_item.get("userName") or "Legacy Inspector"),
+                    str(log_item.get("userRole") or "INSPECTOR"),
+                    str(log_item.get("action") or "LEGACY_EVENT"),
+                    str(log_item.get("entityType") or "SYSTEM"),
+                    str(log_item.get("entityId") or "N/A"),
+                    to_json(log_item.get("metadata") or {}, {}),
+                    log_item.get("timestamp") or now,
+                ),
+            )
+
     return {
         "migratedProducts": migrated_products,
         "migratedScans": migrated_scans,
@@ -1191,4 +1330,707 @@ def list_audit_logs(
         ]
     finally:
         conn.close()
+
+
+def _resolve_product_thumbnail_url(
+    conn: sqlite3.Connection,
+    product_id: str,
+    *,
+    user_id: Optional[str] = None,
+) -> Optional[str]:
+    if user_id:
+        row = conn.execute(
+            """
+            SELECT i.image_id
+            FROM images i
+            JOIN scans s ON s.scan_id = i.scan_id
+            WHERE s.product_id = ? AND s.user_id = ?
+            ORDER BY i.created_at DESC
+            LIMIT 1
+            """,
+            (product_id, str(user_id)),
+        ).fetchone()
+    else:
+        row = conn.execute(
+            """
+            SELECT i.image_id
+            FROM images i
+            JOIN scans s ON s.scan_id = i.scan_id
+            WHERE s.product_id = ?
+            ORDER BY i.created_at DESC
+            LIMIT 1
+            """,
+            (product_id,),
+        ).fetchone()
+    return _build_image_public_url(str(row["image_id"])) if row else None
+
+
+def get_dashboard_summary(
+    *,
+    user_id: Optional[str] = None,
+    recent_limit: int = 8,
+    db_manager: Optional[DatabaseManager] = None,
+) -> Dict[str, Any]:
+    """Compute real SQLite inspection analytics and recent/pending queues scoped by role/owner."""
+    all_inspections = list_inspections(user_id=user_id, limit=500, db_manager=db_manager)
+    compliant_count = sum(1 for item in all_inspections if item.get("overallStatus") == "COMPLIANT")
+    non_compliant_count = sum(1 for item in all_inspections if item.get("overallStatus") == "NON_COMPLIANT")
+    needs_review_count = sum(
+        1 for item in all_inspections if item.get("overallStatus") in ("NEEDS_REVIEW", "REVIEW_REQUIRED")
+    )
+
+    db = db_manager or get_database_manager()
+    conn = db.connect()
+    try:
+        if user_id:
+            row = conn.execute(
+                "SELECT COUNT(DISTINCT product_id) AS cnt FROM scans WHERE user_id = ? AND product_id IS NOT NULL",
+                (str(user_id),),
+            ).fetchone()
+        else:
+            row = conn.execute("SELECT COUNT(*) AS cnt FROM products").fetchone()
+        total_products = int(row["cnt"] or 0) if row else 0
+    finally:
+        conn.close()
+
+    pending_reviews = [
+        item for item in all_inspections if item.get("overallStatus") in ("NEEDS_REVIEW", "REVIEW_REQUIRED")
+    ]
+    return {
+        "metrics": {
+            "totalProducts": total_products,
+            "totalInspections": len(all_inspections),
+            "compliantCount": compliant_count,
+            "nonCompliantCount": non_compliant_count,
+            "needsReviewCount": needs_review_count,
+        },
+        "recentInspections": all_inspections[: max(1, int(recent_limit))],
+        "pendingReviews": pending_reviews[:20],
+    }
+
+
+def list_products(
+    *,
+    search: str = "",
+    category: str = "ALL",
+    status: str = "ALL",
+    user_id: Optional[str] = None,
+    limit: int = 200,
+    db_manager: Optional[DatabaseManager] = None,
+) -> List[Dict[str, Any]]:
+    """Query registered products from SQLite with real scan counts, latest status, and image URLs."""
+    db = db_manager or get_database_manager()
+    clauses: List[str] = ["1 = 1"]
+    params: List[Any] = []
+
+    if user_id:
+        clauses.append("EXISTS (SELECT 1 FROM scans su WHERE su.product_id = p.product_id AND su.user_id = ?)")
+        params.append(str(user_id))
+    if category and category != "ALL":
+        clauses.append("p.category_id = ?")
+        params.append(category)
+    if search and search.strip():
+        like = f"%{search.strip()}%"
+        clauses.append(
+            "(p.product_id LIKE ? OR p.product_name LIKE ? OR COALESCE(p.brand, '') LIKE ? OR COALESCE(p.manufacturer, '') LIKE ?)"
+        )
+        params.extend([like, like, like, like])
+
+    safe_limit = max(1, min(int(limit or 200), 500))
+    conn = db.connect()
+    try:
+        rows = conn.execute(
+            f"""
+            SELECT * FROM products p
+            WHERE {' AND '.join(clauses)}
+            ORDER BY COALESCE(p.last_scanned_at, p.updated_at, p.created_at) DESC
+            LIMIT ?
+            """,
+            (*params, safe_limit),
+        ).fetchall()
+
+        results: List[Dict[str, Any]] = []
+        for row in rows:
+            pid = str(row["product_id"])
+            if user_id:
+                scan_rows = conn.execute(
+                    """
+                    SELECT s.status, s.created_at, a.overall_status, a.summary_json
+                    FROM scans s
+                    LEFT JOIN compliance_assessments a ON a.scan_id = s.scan_id
+                    WHERE s.product_id = ? AND s.user_id = ?
+                    ORDER BY s.created_at DESC
+                    """,
+                    (pid, str(user_id)),
+                ).fetchall()
+            else:
+                scan_rows = conn.execute(
+                    """
+                    SELECT s.status, s.created_at, a.overall_status, a.summary_json
+                    FROM scans s
+                    LEFT JOIN compliance_assessments a ON a.scan_id = s.scan_id
+                    WHERE s.product_id = ?
+                    ORDER BY s.created_at DESC
+                    """,
+                    (pid,),
+                ).fetchall()
+
+            total_scans = len(scan_rows) if scan_rows else int(row["total_scans"] or 0)
+            latest_status = row["latest_status"] or "NEEDS_REVIEW"
+            last_scanned = row["last_scanned_at"]
+            if scan_rows:
+                top_summary = from_json(scan_rows[0]["summary_json"], {})
+                latest_status = top_summary.get("originalOverallStatus") or scan_rows[0]["overall_status"] or scan_rows[0]["status"]
+                last_scanned = scan_rows[0]["created_at"]
+
+            if status and status != "ALL":
+                norm_filter = _normalize_db_status(status)
+                if _normalize_db_status(latest_status) != norm_filter:
+                    continue
+
+            thumb_url = _resolve_product_thumbnail_url(conn, pid, user_id=user_id)
+            results.append(
+                {
+                    "productId": pid,
+                    "productName": row["product_name"],
+                    "name": row["product_name"],
+                    "genericName": row["generic_name"] or "",
+                    "categoryId": row["category_id"],
+                    "manufacturer": row["manufacturer"] or "",
+                    "brand": row["brand"] or "",
+                    "image": thumb_url,
+                    "latestStatus": latest_status,
+                    "totalScans": total_scans,
+                    "lastScannedAt": last_scanned,
+                    "createdAt": row["created_at"],
+                    "updatedAt": row["updated_at"],
+                }
+            )
+        return results
+    finally:
+        conn.close()
+
+
+def get_product_detail(
+    product_id: str,
+    *,
+    user_id: Optional[str] = None,
+    db_manager: Optional[DatabaseManager] = None,
+) -> Tuple[Optional[Dict[str, Any]], bool]:
+    """
+    Fetch product metadata and chronological scan timeline from SQLite.
+    Returns (detail, access_denied) to cleanly differentiate 404 vs 403 ownership denial.
+    """
+    db = db_manager or get_database_manager()
+    conn = db.connect()
+    try:
+        prod_row = conn.execute("SELECT * FROM products WHERE product_id = ?", (product_id,)).fetchone()
+        if not prod_row:
+            return None, False
+
+        if user_id:
+            total_row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM scans WHERE product_id = ?",
+                (product_id,),
+            ).fetchone()
+            owned_scans = conn.execute(
+                """
+                SELECT s.*, a.assessment_id, a.overall_status, a.summary_json, a.checks_json
+                FROM scans s
+                LEFT JOIN compliance_assessments a ON a.scan_id = s.scan_id
+                WHERE s.product_id = ? AND s.user_id = ?
+                ORDER BY s.created_at DESC
+                """,
+                (product_id, str(user_id)),
+            ).fetchall()
+            if (total_row["cnt"] if total_row else 0) > 0 and not owned_scans:
+                return None, True
+            scan_rows = owned_scans
+        else:
+            scan_rows = conn.execute(
+                """
+                SELECT s.*, a.assessment_id, a.overall_status, a.summary_json, a.checks_json
+                FROM scans s
+                LEFT JOIN compliance_assessments a ON a.scan_id = s.scan_id
+                WHERE s.product_id = ?
+                ORDER BY s.created_at DESC
+                """,
+                (product_id,),
+            ).fetchall()
+
+        scans_out: List[Dict[str, Any]] = []
+        for s_row in scan_rows:
+            sid = str(s_row["scan_id"])
+            summary = from_json(s_row["summary_json"], {})
+            norm_data = from_json(s_row["normalized_data_json"], {})
+            decl_rows = conn.execute(
+                "SELECT * FROM declarations WHERE scan_id = ?", (sid,)
+            ).fetchall()
+            for dr in decl_rows:
+                fk = str(dr["field_key"])
+                val = dr["normalized_value"] if dr["normalized_value"] is not None else dr["raw_value"]
+                if dr["rejected_as_noise"] or dr["status"] == "NOT_DETECTED":
+                    val = None
+                norm_data.setdefault(fk, {})
+                if isinstance(norm_data[fk], dict):
+                    norm_data[fk]["value"] = val
+                    norm_data[fk]["normalizedValue"] = dr["normalized_value"]
+                    norm_data[fk]["originalValue"] = dr["original_value"]
+                    norm_data[fk]["confidence"] = dr["confidence"]
+                    norm_data[fk]["status"] = dr["status"]
+
+            display_status = summary.get("originalOverallStatus") or s_row["overall_status"] or s_row["status"]
+            scans_out.append(
+                {
+                    "scanId": sid,
+                    "assessmentId": s_row["assessment_id"],
+                    "productId": product_id,
+                    "userId": s_row["user_id"],
+                    "userName": s_row["user_name"] or "Inspector",
+                    "userRole": s_row["user_role"] or "INSPECTOR",
+                    "category": s_row["category"],
+                    "status": display_status,
+                    "ruleSetVersion": s_row["rule_set_version"],
+                    "engineVersion": s_row["engine_version"],
+                    "normalizedData": norm_data,
+                    "summary": summary,
+                    "checks": from_json(s_row["checks_json"], []),
+                    "createdAt": s_row["created_at"],
+                    "updatedAt": s_row["updated_at"],
+                }
+            )
+
+        latest_status = prod_row["latest_status"] or "NEEDS_REVIEW"
+        last_scanned = prod_row["last_scanned_at"]
+        if scans_out:
+            latest_status = scans_out[0]["status"]
+            last_scanned = scans_out[0]["createdAt"]
+
+        product_out = {
+            "productId": str(prod_row["product_id"]),
+            "productName": prod_row["product_name"],
+            "name": prod_row["product_name"],
+            "genericName": prod_row["generic_name"] or "",
+            "categoryId": prod_row["category_id"],
+            "manufacturer": prod_row["manufacturer"] or "",
+            "brand": prod_row["brand"] or "",
+            "image": _resolve_product_thumbnail_url(conn, str(prod_row["product_id"]), user_id=user_id),
+            "latestStatus": latest_status,
+            "totalScans": len(scans_out) if scans_out else int(prod_row["total_scans"] or 0),
+            "lastScannedAt": last_scanned,
+            "createdAt": prod_row["created_at"],
+            "updatedAt": prod_row["updated_at"],
+        }
+        return {"product": product_out, "scans": scans_out}, False
+    finally:
+        conn.close()
+
+
+def update_inspection_declarations(
+    target_id: str,
+    declarations_patch: Dict[str, Any],
+    *,
+    actor: Dict[str, Any],
+    category: Optional[str] = None,
+    db_manager: Optional[DatabaseManager] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Update declarations for an existing inspection, re-run Python compliance evaluation,
+    atomically update SQLite declarations, scan, assessment, and product latest_status,
+    and log DATA_EDITED to audit_logs.
+    """
+    from compliance import RULE_SET_VERSION, evaluate_compliance
+
+    existing = get_inspection(target_id, db_manager=db_manager)
+    if existing is None:
+        return None
+
+    scan_id = existing["scan"]["scanId"]
+    assessment = existing.get("assessment") or {}
+    assessment_id = assessment.get("assessmentId") or f"ASM-{scan_id}"
+    product_id = existing["scan"].get("productId")
+    effective_category = category or existing["scan"].get("category") or "GENERAL_PACKAGED"
+    rule_set_version = existing["scan"].get("ruleSetVersion") or RULE_SET_VERSION
+
+    merged_decls: Dict[str, Any] = dict(existing.get("declarations") or {})
+    for field_key, raw_entry in (declarations_patch or {}).items():
+        if not field_key:
+            continue
+        prev_field = dict(merged_decls.get(field_key) or {})
+        if isinstance(raw_entry, dict):
+            new_val = raw_entry.get("value")
+            has_text = new_val is not None and str(new_val).strip() != ""
+            merged_decls[field_key] = {
+                **prev_field,
+                **raw_entry,
+                "fieldKey": field_key,
+                "originalValue": prev_field.get("originalValue") or raw_entry.get("originalValue") or prev_field.get("value"),
+                "value": new_val if has_text else None,
+                "normalizedValue": str(new_val).strip() if has_text else None,
+                "rawValue": str(new_val).strip() if has_text else None,
+                "confidence": max(float(prev_field.get("confidence") or 0.0), 0.90) if has_text else 0.0,
+                "status": "MANUALLY_VERIFIED" if has_text else "NOT_DETECTED",
+                "isManualEdit": has_text,
+                "manualOverride": has_text,
+                "rejectedAsNoise": False,
+                "manualVerificationRequired": not has_text,
+            }
+        else:
+            has_text = raw_entry is not None and str(raw_entry).strip() != ""
+            merged_decls[field_key] = {
+                **prev_field,
+                "fieldKey": field_key,
+                "originalValue": prev_field.get("originalValue") or prev_field.get("value"),
+                "value": str(raw_entry).strip() if has_text else None,
+                "normalizedValue": str(raw_entry).strip() if has_text else None,
+                "rawValue": str(raw_entry).strip() if has_text else None,
+                "confidence": max(float(prev_field.get("confidence") or 0.0), 0.90) if has_text else 0.0,
+                "status": "MANUALLY_VERIFIED" if has_text else "NOT_DETECTED",
+                "isManualEdit": has_text,
+                "manualOverride": has_text,
+                "rejectedAsNoise": False,
+                "manualVerificationRequired": not has_text,
+            }
+
+    re_evaluated = evaluate_compliance(
+        merged_decls,
+        effective_category,
+        rule_set_version=rule_set_version,
+    )
+    eval_norm = re_evaluated.get("normalizedData") or {}
+    final_decls: Dict[str, Any] = {}
+    all_keys = set(merged_decls.keys()) | set(eval_norm.keys())
+    for k in all_keys:
+        prev_f = merged_decls.get(k) or {}
+        norm_f = eval_norm.get(k) or {}
+        combined = {**prev_f, **norm_f}
+        if prev_f.get("originalValue") is not None:
+            combined["originalValue"] = prev_f["originalValue"]
+        if prev_f.get("sourceImageId") and not combined.get("sourceImageId"):
+            combined["sourceImageId"] = prev_f["sourceImageId"]
+        if prev_f.get("sourceImageType") and not combined.get("sourceImageType"):
+            combined["sourceImageType"] = prev_f["sourceImageType"]
+        if prev_f.get("imageRegion") and not combined.get("imageRegion"):
+            combined["imageRegion"] = prev_f["imageRegion"]
+        if prev_f.get("isManualEdit") or prev_f.get("manualOverride"):
+            combined["isManualEdit"] = True
+            combined["manualOverride"] = True
+            if combined.get("value") is not None and str(combined.get("value")).strip():
+                combined["status"] = "MANUALLY_VERIFIED"
+        final_decls[k] = combined
+
+    raw_overall_status = re_evaluated.get("overallStatus") or "NEEDS_REVIEW"
+    db_overall_status = _normalize_db_status(raw_overall_status)
+    compliance_score = float(re_evaluated.get("complianceScore") or 0.0)
+    summary_obj = dict(re_evaluated.get("summary") or {})
+    summary_obj["complianceScore"] = compliance_score
+    summary_obj["originalOverallStatus"] = str(raw_overall_status)
+    summary_obj["passedCount"] = int(re_evaluated.get("passedCount", summary_obj.get("pass", 0)) or 0)
+    summary_obj["failedCount"] = int(re_evaluated.get("failedCount", summary_obj.get("fail", 0)) or 0)
+    summary_obj["reviewCount"] = int(re_evaluated.get("reviewCount", summary_obj.get("review", 0)) or 0)
+    # Preserve evidence coverage percentage if previously recorded
+    old_cov = (assessment.get("summary") or {}).get("evidenceCoverage")
+    if old_cov is not None:
+        summary_obj["evidenceCoverage"] = old_cov
+
+    decl_rows = _normalize_declarations_list(scan_id, final_decls)
+    db = db_manager or get_database_manager()
+    now = utc_now_iso()
+    user_id = actor.get("userId")
+    user_name = str(actor.get("userName") or "Inspector")
+    user_role = str(actor.get("userRole") or "INSPECTOR")
+
+    with db.transaction() as conn:
+        resolved_uid = _resolve_valid_user_id(conn, user_id)
+        for decl in decl_rows:
+            conn.execute(
+                """
+                INSERT INTO declarations (
+                    declaration_id, scan_id, field_key, raw_value, normalized_value, original_value,
+                    confidence, status, manual_verification_required, rejected_as_noise, is_manual_edit,
+                    source_image_id, source_image_type, image_region_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(scan_id, field_key) DO UPDATE SET
+                    raw_value = excluded.raw_value,
+                    normalized_value = excluded.normalized_value,
+                    original_value = COALESCE(declarations.original_value, excluded.original_value),
+                    confidence = excluded.confidence,
+                    status = excluded.status,
+                    manual_verification_required = excluded.manual_verification_required,
+                    rejected_as_noise = excluded.rejected_as_noise,
+                    is_manual_edit = excluded.is_manual_edit,
+                    source_image_id = COALESCE(excluded.source_image_id, declarations.source_image_id),
+                    source_image_type = COALESCE(excluded.source_image_type, declarations.source_image_type),
+                    image_region_json = COALESCE(excluded.image_region_json, declarations.image_region_json),
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    decl["declaration_id"],
+                    scan_id,
+                    decl["field_key"],
+                    decl["raw_value"],
+                    decl["normalized_value"],
+                    decl["original_value"],
+                    decl["confidence"],
+                    decl["status"],
+                    1 if decl["manual_verification_required"] else 0,
+                    1 if decl["rejected_as_noise"] else 0,
+                    1 if decl["is_manual_edit"] else 0,
+                    decl["source_image_id"],
+                    decl["source_image_type"],
+                    to_json(decl["image_region"], None),
+                    now,
+                    now,
+                ),
+            )
+
+        conn.execute(
+            """
+            UPDATE scans
+            SET normalized_data_json = ?, status = ?, updated_at = ?
+            WHERE scan_id = ?
+            """,
+            (to_json(final_decls, {}), db_overall_status, now, scan_id),
+        )
+
+        if assessment.get("assessmentId"):
+            conn.execute(
+                """
+                UPDATE compliance_assessments
+                SET overall_status = ?, summary_json = ?, checks_json = ?, issues_json = ?, review_items_json = ?
+                WHERE assessment_id = ?
+                """,
+                (
+                    db_overall_status,
+                    to_json(summary_obj, {}),
+                    to_json(re_evaluated.get("checks") or [], []),
+                    to_json(re_evaluated.get("issues") or [], []),
+                    to_json(re_evaluated.get("reviewItems") or [], []),
+                    assessment_id,
+                ),
+            )
+
+        if product_id:
+            updated_prod_name = (final_decls.get("productName") or {}).get("normalizedValue") or (final_decls.get("productName") or {}).get("value")
+            updated_brand = (final_decls.get("brand") or {}).get("normalizedValue") or (final_decls.get("brand") or {}).get("value")
+            updated_mfr = (final_decls.get("manufacturer") or {}).get("normalizedValue") or (final_decls.get("manufacturer") or {}).get("value")
+            conn.execute(
+                """
+                UPDATE products
+                SET latest_status = ?,
+                    product_name = COALESCE(?, product_name),
+                    brand = COALESCE(?, brand),
+                    manufacturer = COALESCE(?, manufacturer),
+                    updated_at = ?
+                WHERE product_id = ?
+                """,
+                (
+                    db_overall_status,
+                    str(updated_prod_name).strip() if updated_prod_name else None,
+                    str(updated_brand).strip() if updated_brand else None,
+                    str(updated_mfr).strip() if updated_mfr else None,
+                    now,
+                    product_id,
+                ),
+            )
+
+        conn.execute(
+            """
+            INSERT INTO audit_logs (
+                audit_id, user_id, user_name, user_role,
+                action, entity_type, entity_id, metadata_json, timestamp
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                f"AUD-{uuid.uuid4().hex[:12].upper()}",
+                resolved_uid,
+                user_name,
+                user_role,
+                "DATA_EDITED",
+                "SCAN",
+                scan_id,
+                to_json(
+                    {
+                        "assessmentId": assessment_id,
+                        "editedFields": sorted(list((declarations_patch or {}).keys())),
+                        "overallStatus": str(raw_overall_status),
+                        "complianceScore": compliance_score,
+                    },
+                    {},
+                ),
+                now,
+            ),
+        )
+
+    return get_inspection(scan_id, db_manager=db)
+
+
+def create_report_record(
+    payload: Dict[str, Any],
+    *,
+    actor: Dict[str, Any],
+    db_manager: Optional[DatabaseManager] = None,
+) -> Tuple[Optional[Dict[str, Any]], bool]:
+    """
+    Persist a generated PDF compliance report entry in SQLite `reports` and log REPORT_GENERATED.
+    Returns (report_record, access_denied). Raises PersistenceValidationError if target missing.
+    """
+    scan_id = str(payload.get("scanId") or "").strip()
+    assessment_id = str(payload.get("assessmentId") or "").strip()
+    if not scan_id and not assessment_id:
+        raise PersistenceValidationError("Either 'scanId' or 'assessmentId' is required to record a report.")
+
+    db = db_manager or get_database_manager()
+    now = utc_now_iso()
+    user_id = actor.get("userId")
+    user_name = str(actor.get("userName") or "Inspector")
+    user_role = str(actor.get("userRole") or "INSPECTOR")
+
+    with db.transaction() as conn:
+        if scan_id:
+            scan_row = conn.execute("SELECT * FROM scans WHERE scan_id = ?", (scan_id,)).fetchone()
+        else:
+            asm_lookup = conn.execute(
+                "SELECT scan_id FROM compliance_assessments WHERE assessment_id = ?", (assessment_id,)
+            ).fetchone()
+            scan_row = (
+                conn.execute("SELECT * FROM scans WHERE scan_id = ?", (asm_lookup["scan_id"],)).fetchone()
+                if asm_lookup
+                else None
+            )
+
+        if not scan_row:
+            return None, False
+
+        if user_role == "INSPECTOR" and str(scan_row["user_id"] or "") != str(user_id or ""):
+            return None, True
+
+        sid = str(scan_row["scan_id"])
+        asm_row = conn.execute(
+            "SELECT assessment_id, product_id FROM compliance_assessments WHERE scan_id = ?",
+            (sid,),
+        ).fetchone()
+        if not asm_row:
+            raise PersistenceValidationError(f"Compliance assessment for scan '{sid}' was not found.")
+
+        aid = str(asm_row["assessment_id"])
+        pid = asm_row["product_id"] or scan_row["product_id"]
+        if (assessment_id and assessment_id != aid) or (payload.get("productId") and payload["productId"] != pid):
+            raise PersistenceValidationError("Report identifiers must belong to the same inspection.")
+        report_id = str(payload.get("reportId") or f"RPT-{uuid.uuid4().hex[:10].upper()}").strip()
+        title = str(payload.get("title") or f"Compliance Inspection Report - {sid}").strip()
+        resolved_uid = _resolve_valid_user_id(conn, user_id)
+
+        conn.execute(
+            """
+            INSERT INTO reports (
+                report_id, assessment_id, scan_id, product_id,
+                generated_by, generated_by_id, title, pdf_path, pdf_sha256, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                report_id,
+                aid,
+                sid,
+                pid,
+                user_name,
+                resolved_uid,
+                title,
+                None,
+                payload.get("pdfSha256"),
+                now,
+            ),
+        )
+
+        conn.execute(
+            """
+            INSERT INTO audit_logs (
+                audit_id, user_id, user_name, user_role,
+                action, entity_type, entity_id, metadata_json, timestamp
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                f"AUD-{uuid.uuid4().hex[:12].upper()}",
+                resolved_uid,
+                user_name,
+                user_role,
+                "REPORT_GENERATED",
+                "REPORT",
+                report_id,
+                to_json({"scanId": sid, "assessmentId": aid, "title": title, "format": payload.get("format", "pdf")}, {}),
+                now,
+            ),
+        )
+
+        return {
+            "reportId": report_id,
+            "assessmentId": aid,
+            "scanId": sid,
+            "productId": pid,
+            "generatedBy": user_name,
+            "generatedById": resolved_uid,
+            "title": title,
+            "createdAt": now,
+        }, False
+
+
+def list_reports(
+    *,
+    search: str = "",
+    category: str = "ALL",
+    status: str = "ALL",
+    user_id: Optional[str] = None,
+    limit: int = 200,
+    db_manager: Optional[DatabaseManager] = None,
+) -> Dict[str, Any]:
+    """List SQLite inspections eligible for report download along with persisted report generation logs."""
+    inspections = list_inspections(
+        search=search,
+        category=category,
+        status=status,
+        user_id=user_id,
+        limit=limit,
+        db_manager=db_manager,
+    )
+    db = db_manager or get_database_manager()
+    conn = db.connect()
+    try:
+        if user_id:
+            rep_rows = conn.execute(
+                """
+                SELECT r.*
+                FROM reports r
+                JOIN scans s ON s.scan_id = r.scan_id
+                WHERE s.user_id = ? OR r.generated_by_id = ?
+                ORDER BY r.created_at DESC
+                LIMIT 200
+                """,
+                (str(user_id), str(user_id)),
+            ).fetchall()
+        else:
+            rep_rows = conn.execute(
+                "SELECT * FROM reports ORDER BY created_at DESC LIMIT 200"
+            ).fetchall()
+
+        generated_reports = [
+            {
+                "reportId": r["report_id"],
+                "assessmentId": r["assessment_id"],
+                "scanId": r["scan_id"],
+                "productId": r["product_id"],
+                "generatedBy": r["generated_by"],
+                "generatedById": r["generated_by_id"],
+                "title": r["title"],
+                "createdAt": r["created_at"],
+            }
+            for r in rep_rows
+        ]
+        return {
+            "inspections": inspections,
+            "generatedReports": generated_reports,
+            "generatedCount": len(generated_reports),
+        }
+    finally:
+        conn.close()
+
 

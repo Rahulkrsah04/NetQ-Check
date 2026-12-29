@@ -3,9 +3,8 @@
 // Context details side panel for active visual evidence verification
 // ============================================================
 
-import React from 'react';
 import { StatusBadge } from '../ui/StatusBadge';
-import { FileText, ShieldCheck, ChevronLeft, ChevronRight, Layers, Eye } from 'lucide-react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 
 export default function EvidencePanel({ activeEvidence, onPrev, onNext, hasPrev, hasNext }) {
   if (!activeEvidence) {

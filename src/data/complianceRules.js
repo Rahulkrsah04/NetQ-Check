@@ -169,8 +169,8 @@ export const COMPLIANCE_RULES = [
     legalRef: 'Rule 6(1)(d) — Legal Metrology (PC) Rules, 2011',
     verificationMethod: 'OCR date parser detecting MM/YYYY manufacturing, packing, or import dates',
     dataKey: 'manufactureDate',
-    patterns: [/(?:mfg|mfd|manufactured|packed|packing|imported|import)\s*(?:date|on|:)?\s*\d{2}[\/\-]\d{4}/i,
-               /(?:best before|use by|expiry|exp|bb)\s*:?\s*\d{2}[\/\-]\d{4}/i],
+    patterns: [/(?:mfg|mfd|manufactured|packed|packing|imported|import)\s*(?:date|on|:)?\s*\d{2}[/-]\d{4}/i,
+               /(?:best before|use by|expiry|exp|bb)\s*:?\s*\d{2}[/-]\d{4}/i],
     keywords: ['mfg date', 'manufactured date', 'packed date', 'date of import', 'best before', 'use by', 'expiry'],
     categoryConfig: {
       GENERAL: { mandatory: true, condition: 'Mandatory: Month & Year of manufacture or packing' },
@@ -191,7 +191,7 @@ export const COMPLIANCE_RULES = [
     legalRef: 'Rule 6(1)(f) — Legal Metrology (PC) Rules, 2011',
     verificationMethod: 'OCR helpline phone (1800/toll-free) & email regex validation',
     dataKey: 'consumerCare',
-    patterns: [/(?:consumer|helpline|care|toll.?free|contact)\s*(?:no|number|:)?\s*[+\d\s\-]+/i,
+    patterns: [/(?:consumer|helpline|care|toll.?free|contact)\s*(?:no|number|:)?\s*[+\d\s-]+/i,
                /1[89]00\s*[-\s]?\d{3}\s*[-\s]?\d{4}/],
     keywords: ['consumer care', 'helpline', 'toll free', 'contact', '1800'],
     categoryConfig: {
@@ -255,7 +255,7 @@ export const COMPLIANCE_RULES = [
     legalRef: 'Rule 6(1) & Industry Regulations',
     verificationMethod: 'OCR batch code regex pattern matching (e.g. Batch No., B.No., Lot)',
     dataKey: 'batchNumber',
-    patterns: [/(?:batch|lot|b\.?no|code)\s*:?\s*[a-z0-9\-]+/i],
+    patterns: [/(?:batch|lot|b\.?no|code)\s*:?\s*[a-z0-9-]+/i],
     keywords: ['batch no', 'lot no', 'b.no', 'batch code'],
     categoryConfig: {
       GENERAL: { mandatory: false, condition: 'Optional / Informational trace code' },

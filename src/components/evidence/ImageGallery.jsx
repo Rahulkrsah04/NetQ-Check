@@ -3,10 +3,10 @@
 // Gallery view displaying Front, Back, Side label images with quality, OCR & barcode badges
 // ============================================================
 
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { Camera, Eye, Trash2, RotateCw, QrCode, Layers } from 'lucide-react';
 
-export default function ImageGallery({ images = [], onRemove, onReplace, onRotate, onAddMore }) {
+export default function ImageGallery({ images = [], onRemove, onRotate, onAddMore }) {
   const [selectedImage, setSelectedImage] = useState(null);
 
   return (

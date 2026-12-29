@@ -186,6 +186,52 @@ class TestPythonDeclarationParser(unittest.TestCase):
         bad = self.client.post("/ocr/parse", json={}, headers=self.auth_headers)
         self.assertEqual(bad.status_code, 400)
 
+    def test_malformed_numeric_ocr_punctuation_never_throws_500(self):
+        malformed_samples = [
+            "M.R.P.: Rs. ,\nNet Qty: .. g\nRs. ,55",
+            "MRP Rs. ,50\n1.2.3 g\nNet Qty: 1..2 kg",
+            "MRP ₹,\nNet Quantity: .. ml",
+        ]
+        for idx, txt in enumerate(malformed_samples):
+            resp = self.client.post(
+                "/ocr/parse",
+                json={"raw_text": txt, "source_image_id": f"IMG-MAL-{idx}"},
+                headers=self.auth_headers,
+            )
+            self.assertEqual(resp.status_code, 200)
+            payload = resp.get_json()
+            self.assertTrue(payload["success"])
+
+        fused = fuse_multi_image_declarations(
+            [
+                {
+                    "sourceImageId": "IMG-A",
+                    "sourceImageType": "Back Label",
+                    "extractedData": {
+                        "mrp": {"value": "Rs. ,", "confidence": 0.6},
+                        "netQuantity": {"value": ".. g", "confidence": 0.6},
+                    },
+                },
+                {
+                    "sourceImageId": "IMG-B",
+                    "sourceImageType": "Front Label",
+                    "extractedData": {
+                        "mrp": {"value": "Rs. 55.00", "confidence": 0.9},
+                        "netQuantity": {"value": "200 g", "confidence": 0.9},
+                    },
+                },
+            ]
+        )
+        self.assertEqual(fused["unifiedData"]["mrp"]["value"], "Rs. 55.00")
+        self.assertEqual(fused["unifiedData"]["netQuantity"]["value"], "200 g")
+
+        bad_items = self.client.post(
+            "/ocr/parse",
+            json={"images": ["not-a-dict"]},
+            headers=self.auth_headers,
+        )
+        self.assertEqual(bad_items.status_code, 400)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

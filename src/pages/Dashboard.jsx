@@ -3,7 +3,7 @@
 // Inspection-centric dashboard using real repository records
 // ============================================================
 
-import React from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Camera,
@@ -17,58 +17,72 @@ import {
 } from 'lucide-react';
 import { format } from 'date-fns';
 import { StatusBadge } from '../components/ui/StatusBadge';
-import { getDashboardMetrics } from '../services/analytics/dashboardAnalyticsService';
-import { getAllScans } from '../services/repositories/scanRepository';
-import { getAllAssessments } from '../services/repositories/assessmentRepository';
-import { getAllProducts } from '../services/repositories/productRepository';
+import BackendErrorBanner from '../components/ui/BackendErrorBanner';
+import {
+  classifyBackendError,
+  fetchDashboardFromSQLite,
+} from '../services/compliance/pythonComplianceService';
 import { useAuth } from '../contexts/AuthContext';
-
-function resolveFieldText(field, fallback = '—') {
-  if (field === null || field === undefined) return fallback;
-  if (typeof field === 'object') {
-    const candidate = field.value ?? field.normalizedValue ?? field.originalValue;
-    return candidate && String(candidate).trim() !== '' ? String(candidate).trim() : fallback;
-  }
-  const str = String(field).trim();
-  return str !== '' ? str : fallback;
-}
 
 export default function Dashboard() {
   const { user } = useAuth();
-  const metrics = getDashboardMetrics();
-  const scans = getAllScans();
-  const assessments = getAllAssessments();
-  const products = getAllProducts();
-
-  const inspectionRecords = scans.map((scan) => {
-    const assessment = assessments.find((a) => String(a.scanId) === String(scan.scanId));
-    const product = products.find((p) => String(p.productId) === String(scan.productId));
-
-    const productName =
-      resolveFieldText(product?.productName, '') ||
-      resolveFieldText(scan.normalizedData?.productName, '') ||
-      resolveFieldText(scan.rawOCRData?.productName, '') ||
-      'Unlabeled Package';
-
-    const brand =
-      resolveFieldText(scan.normalizedData?.brand, '') ||
-      resolveFieldText(product?.brand, '') ||
-      '—';
-
-    const status = assessment?.overallStatus || scan.status || 'NEEDS_REVIEW';
-
-    return {
-      scanId: scan.scanId,
-      assessmentId: assessment?.assessmentId || scan.assessmentId || scan.scanId,
-      productName,
-      brand,
-      createdAt: scan.createdAt,
-      status,
-    };
+  const [dashboard, setDashboard] = useState({
+    metrics: {
+      totalProducts: 0,
+      totalInspections: 0,
+      compliantCount: 0,
+      nonCompliantCount: 0,
+      needsReviewCount: 0,
+    },
+    recentInspections: [],
+    pendingReviews: [],
   });
+  const [loading, setLoading] = useState(true);
+  const [backendError, setBackendError] = useState(null);
 
-  const recentInspections = inspectionRecords.slice(0, 8);
-  const pendingReviews = inspectionRecords.filter((item) => item.status === 'NEEDS_REVIEW');
+  const loadDashboard = useCallback(async () => {
+    setLoading(true);
+    setBackendError(null);
+    try {
+      const data = await fetchDashboardFromSQLite();
+      setDashboard({
+        metrics: data.metrics || {
+          totalProducts: 0,
+          totalInspections: 0,
+          compliantCount: 0,
+          nonCompliantCount: 0,
+          needsReviewCount: 0,
+        },
+        recentInspections: data.recentInspections || [],
+        pendingReviews: data.pendingReviews || [],
+        followupCounts: data.followupCounts || {},
+      });
+    } catch (err) {
+      setBackendError(classifyBackendError(err));
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadDashboard();
+  }, [loadDashboard]);
+
+  const { metrics } = dashboard;
+  const recentInspections = (dashboard.recentInspections || []).map((item) => ({
+    scanId: item.scanId,
+    assessmentId: item.assessmentId || item.scanId,
+    productName: item.productName || 'Unlabeled Package',
+    brand: item.brand || '—',
+    createdAt: item.createdAt,
+    status: item.overallStatus || item.scanStatus || 'NEEDS_REVIEW',
+  }));
+  const pendingReviews = (dashboard.pendingReviews || []).map((item) => ({
+    scanId: item.scanId,
+    assessmentId: item.assessmentId || item.scanId,
+    productName: item.productName || 'Unlabeled Package',
+    status: item.overallStatus || item.scanStatus || 'NEEDS_REVIEW',
+  }));
 
   const summaryCards = [
     {
@@ -126,7 +140,7 @@ export default function Dashboard() {
             <div className="flex items-center justify-between gap-3">
               <div>
                 <div className="stat-label">{card.label}</div>
-                <div className="stat-value mt-1">{card.value}</div>
+                <div className="stat-value mt-1">{loading ? '—' : card.value}</div>
               </div>
               <div className={`stat-icon ${card.iconClass}`}>
                 <card.icon className="w-5 h-5" />
@@ -135,6 +149,29 @@ export default function Dashboard() {
           </div>
         ))}
       </div>
+
+      {!loading && !backendError && dashboard.followupCounts && (
+        <div className="card space-y-3">
+          <h2 className="text-sm font-bold flex items-center gap-2"><ClipboardList className="w-4 h-4"/> Violation follow-up</h2>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            {Object.entries(dashboard.followupCounts).map(([label,count])=><div key={label} className="border border-[var(--color-border)] rounded-lg p-3">
+              <div className="text-xl font-bold tabular-nums">{count}</div>
+              <div className="text-xs text-[var(--text-secondary)]">{label.replaceAll('_',' ')}</div>
+            </div>)}
+          </div>
+          <Link to="/history" className="text-xs text-[#0F766E] dark:text-[#2DD4BF]">Open inspection history to review cases</Link>
+        </div>
+      )}
+
+      {backendError ? (
+        <BackendErrorBanner error={backendError} onRetry={loadDashboard} />
+      ) : loading ? (
+        <div className="card py-12 text-center space-y-2.5">
+          <div className="w-7 h-7 border-2 border-[#0F766E] border-t-transparent rounded-full animate-spin mx-auto" />
+          <p className="text-xs text-[var(--text-secondary)]">Loading dashboard analytics from SQLite...</p>
+        </div>
+      ) : (
+        <>
 
       {/* Main Section: Recent Inspections */}
       <div className="card">
@@ -166,20 +203,23 @@ export default function Dashboard() {
               <thead>
                 <tr>
                   <th>Product Name</th>
-                  <th>Brand</th>
-                  <th>Inspection ID</th>
-                  <th>Inspection Date</th>
-                  <th>Compliance Status</th>
+                  <th className="hidden sm:table-cell">Brand</th>
+                  <th className="hidden md:table-cell">Inspection ID</th>
+                  <th className="hidden lg:table-cell">Inspection Date</th>
+                  <th>Status</th>
                   <th>Action</th>
                 </tr>
               </thead>
               <tbody>
                 {recentInspections.map((item) => (
                   <tr key={item.scanId}>
-                    <td className="font-semibold text-[var(--text-primary)]">{item.productName}</td>
-                    <td className="text-[var(--text-secondary)]">{item.brand}</td>
-                    <td className="font-mono text-[var(--text-primary)] font-semibold whitespace-nowrap">{item.scanId}</td>
-                    <td className="text-[var(--text-secondary)] whitespace-nowrap">
+                    <td className="font-semibold text-[var(--text-primary)]">
+                      <div>{item.productName}</div>
+                      <div className="text-[10px] font-mono text-[var(--text-secondary)] md:hidden mt-0.5">{item.scanId}</div>
+                    </td>
+                    <td className="hidden sm:table-cell text-[var(--text-secondary)]">{item.brand}</td>
+                    <td className="hidden md:table-cell font-mono text-[var(--text-primary)] font-semibold whitespace-nowrap">{item.scanId}</td>
+                    <td className="hidden lg:table-cell text-[var(--text-secondary)] whitespace-nowrap">
                       {item.createdAt ? format(new Date(item.createdAt), 'dd MMM yyyy, HH:mm') : '—'}
                     </td>
                     <td>
@@ -249,6 +289,8 @@ export default function Dashboard() {
           </div>
         )}
       </div>
+        </>
+      )}
     </div>
   );
 }

@@ -90,6 +90,48 @@ class TestOpenCVBackend(unittest.TestCase):
         with self.assertRaises(ImageValidationError):
             preprocess_label_image(b"", "empty.png")
 
+    def test_large_and_blurred_images_and_correlation_ids(self):
+        import cv2
+        import numpy as np
+        from unittest.mock import patch
+
+        # Large valid image (> 1800px) downscaled smoothly without error
+        large = make_synthetic_label(2800, 2000)
+        res_large = preprocess_label_image(large, "large.png")
+        self.assertEqual(res_large.metadata["resizeMode"], "downscale_area")
+        self.assertLessEqual(max(res_large.metadata["processedWidth"], res_large.metadata["processedHeight"]), 1800)
+
+        # Blurred label image preprocessed safely without raising
+        arr = np.full((600, 900, 3), 235, dtype=np.uint8)
+        cv2.putText(arr, "Net Qty: 200 g", (40, 200), cv2.FONT_HERSHEY_SIMPLEX, 1.2, (40, 40, 40), 3)
+        blurred = cv2.GaussianBlur(arr, (15, 15), 4.0)
+        ok, buf = cv2.imencode(".png", blurred)
+        self.assertTrue(ok)
+        res_blur = preprocess_label_image(buf.tobytes(), "blurred.png")
+        self.assertGreater(res_blur.metadata["processedWidth"], 0)
+
+        # Oversize (>10 MB) and >12000px edge rejected as 400 ImageValidationError
+        with self.assertRaises(ImageValidationError):
+            preprocess_label_image(b"x" * (10 * 1024 * 1024 + 1), "huge.png")
+
+        # Correlation ID echoed & structured 500 error logging payload works without leaks
+        resp = self.client.get("/health", headers={"X-Request-Id": "REQ-PHASE1-TEST"})
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.headers.get("X-Request-Id"), "REQ-PHASE1-TEST")
+
+        with patch("app.normalize_extracted_data", side_effect=RuntimeError("boom-secret-check")):
+            err_resp = self.client.post(
+                "/ocr/normalize",
+                json={"declarations": {}},
+                headers={**self.auth_headers, "X-Request-Id": "REQ-ERR-CHECK"},
+            )
+            self.assertEqual(err_resp.status_code, 500)
+            body = err_resp.get_json()
+            self.assertEqual(body["code"], "INTERNAL_ERROR")
+            self.assertEqual(body["requestId"], "REQ-ERR-CHECK")
+            self.assertTrue(str(body.get("errorId", "")).startswith("ERR-"))
+            self.assertNotIn("boom-secret-check", body["error"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

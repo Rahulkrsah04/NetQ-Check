@@ -180,7 +180,7 @@ export async function evaluateComplianceWithPython(
  * Python compliance assessment) atomically to SQLite via POST /api/inspections.
  */
 export async function persistInspectionToSQLite(
-  { scan, product, images = [], declarations, assessment, actor } = {},
+  { scan, product, images = [], declarations, assessment, actor, imageQualityContext } = {},
   { baseUrl = getPythonBackendUrl(), fetchImpl = fetch } = {}
 ) {
   const formData = new FormData();
@@ -217,6 +217,7 @@ export async function persistInspectionToSQLite(
     declarations,
     assessment,
     actor,
+    imageQualityContext,
   };
 
   formData.append('metadata', JSON.stringify(metadataPayload));
@@ -291,20 +292,250 @@ export async function fetchInspectionDetailFromSQLite(
 }
 
 /**
- * Explicitly migrate legacy localStorage scans/products/assessments to SQLite.
+ * Explicitly migrate legacy localStorage scans/products/assessments/reports/auditLogs to SQLite.
  * Excludes auth/users/tokens.
  */
 export async function migrateLegacyScansToSQLite(
-  { products = [], scans = [], assessments = [], actor = {} } = {},
+  { products = [], scans = [], assessments = [], reports = [], auditLogs = [], actor = {} } = {},
   { baseUrl = getPythonBackendUrl(), fetchImpl = fetch } = {}
 ) {
+  const payload = { products, scans, assessments, actor };
+  if (reports.length > 0) payload.reports = reports;
+  if (auditLogs.length > 0) payload.auditLogs = auditLogs;
+
   return requestJson(
     `${baseUrl.replace(/\/+$/, '')}/api/migration/localstorage`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ products, scans, assessments, actor }),
+      body: JSON.stringify(payload),
     },
     fetchImpl
   );
+}
+
+const LEGACY_BUSINESS_STORAGE_KEYS = [
+  'netq_db_products_v4',
+  'netq_db_scans_v4',
+  'netq_db_assessments_v4',
+  'netq_db_reports_v4',
+  'netq_db_evidence_v4',
+  'netq_audit_logs_v4',
+];
+
+function safeReadJsonArray(key) {
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(key);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Inspect legacy browser localStorage business-data collections directly
+ * without initializing StorageAdapter seed records.
+ */
+export function readLegacyLocalStorageBundle() {
+  return {
+    products: safeReadJsonArray('netq_db_products_v4'),
+    scans: safeReadJsonArray('netq_db_scans_v4'),
+    assessments: safeReadJsonArray('netq_db_assessments_v4'),
+    reports: safeReadJsonArray('netq_db_reports_v4'),
+    auditLogs: safeReadJsonArray('netq_audit_logs_v4'),
+  };
+}
+
+/**
+ * Clear legacy business-data keys from localStorage after successful SQLite migration.
+ * Preserves UI theme and auth session keys.
+ */
+export function clearMigratedLegacyBusinessStorage() {
+  if (typeof localStorage === 'undefined') return;
+  for (const key of LEGACY_BUSINESS_STORAGE_KEYS) {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // ignore storage access errors
+    }
+  }
+}
+
+export async function fetchDashboardFromSQLite(
+  { baseUrl = getPythonBackendUrl(), fetchImpl = fetch } = {}
+) {
+  return requestJson(
+    `${baseUrl.replace(/\/+$/, '')}/api/dashboard`,
+    { method: 'GET' },
+    fetchImpl
+  );
+}
+
+export async function fetchProductsFromSQLite(
+  { search = '', category = 'ALL', status = 'ALL', limit = 200 } = {},
+  { baseUrl = getPythonBackendUrl(), fetchImpl = fetch } = {}
+) {
+  const params = new URLSearchParams();
+  if (search) params.set('search', search);
+  if (category && category !== 'ALL') params.set('category', category);
+  if (status && status !== 'ALL') params.set('status', status);
+  if (limit) params.set('limit', String(limit));
+
+  const query = params.toString();
+  const data = await requestJson(
+    `${baseUrl.replace(/\/+$/, '')}/api/products${query ? `?${query}` : ''}`,
+    { method: 'GET' },
+    fetchImpl
+  );
+
+  return (data.products || []).map((p) => ({
+    ...p,
+    image: p.image ? resolveBackendImageUrl(p.image, baseUrl) : null,
+  }));
+}
+
+export async function fetchProductDetailFromSQLite(
+  productId,
+  { baseUrl = getPythonBackendUrl(), fetchImpl = fetch } = {}
+) {
+  if (!productId) {
+    throw new PythonBackendError('Missing product ID.', { status: 400, code: 'INVALID_INPUT' });
+  }
+  const data = await requestJson(
+    `${baseUrl.replace(/\/+$/, '')}/api/products/${encodeURIComponent(productId)}`,
+    { method: 'GET' },
+    fetchImpl
+  );
+
+  return {
+    ...data,
+    product: data.product
+      ? {
+          ...data.product,
+          image: data.product.image ? resolveBackendImageUrl(data.product.image, baseUrl) : null,
+        }
+      : null,
+  };
+}
+
+export async function updateInspectionDeclarationsInSQLite(
+  targetId,
+  { declarations, category } = {},
+  { baseUrl = getPythonBackendUrl(), fetchImpl = fetch } = {}
+) {
+  if (!targetId) {
+    throw new PythonBackendError('Missing inspection ID.', { status: 400, code: 'INVALID_INPUT' });
+  }
+  const data = await requestJson(
+    `${baseUrl.replace(/\/+$/, '')}/api/inspections/${encodeURIComponent(targetId)}/declarations`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ declarations, category }),
+    },
+    fetchImpl
+  );
+
+  return {
+    ...data,
+    images: (data.images || []).map((img) => ({
+      ...img,
+      url: resolveBackendImageUrl(img.url, baseUrl),
+    })),
+  };
+}
+
+export async function fetchReportsFromSQLite(
+  { search = '', category = 'ALL', status = 'ALL', limit = 200 } = {},
+  { baseUrl = getPythonBackendUrl(), fetchImpl = fetch } = {}
+) {
+  const params = new URLSearchParams();
+  if (search) params.set('search', search);
+  if (category && category !== 'ALL') params.set('category', category);
+  if (status && status !== 'ALL') params.set('status', status);
+  if (limit) params.set('limit', String(limit));
+
+  const query = params.toString();
+  return requestJson(
+    `${baseUrl.replace(/\/+$/, '')}/api/reports${query ? `?${query}` : ''}`,
+    { method: 'GET' },
+    fetchImpl
+  );
+}
+
+export async function recordReportInSQLite(
+  { reportId, assessmentId, scanId, productId, title } = {},
+  { baseUrl = getPythonBackendUrl(), fetchImpl = fetch } = {}
+) {
+  return requestJson(
+    `${baseUrl.replace(/\/+$/, '')}/api/reports`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ reportId, assessmentId, scanId, productId, title }),
+    },
+    fetchImpl
+  );
+}
+
+export async function fetchAuditLogsFromSQLite(
+  { action = 'ALL', entityType = 'ALL', search = '', limit = 200 } = {},
+  { baseUrl = getPythonBackendUrl(), fetchImpl = fetch } = {}
+) {
+  const params = new URLSearchParams();
+  if (action && action !== 'ALL') params.set('action', action);
+  if (entityType && entityType !== 'ALL') params.set('entityType', entityType);
+  if (search) params.set('search', search);
+  if (limit) params.set('limit', String(limit));
+
+  const query = params.toString();
+  const data = await requestJson(
+    `${baseUrl.replace(/\/+$/, '')}/api/audit-logs${query ? `?${query}` : ''}`,
+    { method: 'GET' },
+    fetchImpl
+  );
+  return data.logs || [];
+}
+
+export async function fetchReadability(targetId) {
+  return requestJson(`${getPythonBackendUrl()}/api/inspections/${encodeURIComponent(targetId)}/readability`);
+}
+
+export async function saveReadabilityCalibration(targetId, payload) {
+  return requestJson(`${getPythonBackendUrl()}/api/inspections/${encodeURIComponent(targetId)}/calibration`, {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchInspectionFollowup(targetId) {
+  return requestJson(`${getPythonBackendUrl()}/api/inspections/${encodeURIComponent(targetId)}/followup`);
+}
+
+export async function saveInspectionFollowup(targetId, payload) {
+  return requestJson(`${getPythonBackendUrl()}/api/inspections/${encodeURIComponent(targetId)}/followup`, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+  });
+}
+
+export async function downloadEditableInspection(targetId, fmt) {
+  if (!['docx', 'xlsx'].includes(fmt)) throw new Error('Unsupported file format');
+  const response = await fetch(`${getPythonBackendUrl()}/api/inspections/${encodeURIComponent(targetId)}/export/${fmt}`,
+    buildAuthedFetchOptions({ method: 'POST' }));
+  if (!response.ok) {
+    const error = await parseJsonSafe(response);
+    if (response.status === 401) notifyAuthInvalidated({ status: 401 });
+    throw new Error(error?.error || `Export failed (HTTP ${response.status})`);
+  }
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `NetQCheck_${String(targetId).replace(/[^a-z0-9_-]/gi, '_')}.${fmt}`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
