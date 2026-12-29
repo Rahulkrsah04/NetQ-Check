@@ -179,6 +179,10 @@ def prevent_cross_site_state_changes():
     return None
 
 
+def _ephemeral_storage_enabled():
+    return os.environ.get("NETQ_EPHEMERAL_STORAGE", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 @app.get("/health")
 def health():
     db_ok = False
@@ -199,6 +203,7 @@ def health():
             "numpyVersion": np.__version__,
             "databaseReady": db_ok,
             "demoAuthEnabled": is_demo_auth_enabled(),
+            "ephemeralStorage": _ephemeral_storage_enabled(),
         }
     )
 
@@ -213,6 +218,7 @@ def auth_me():
                     "authenticated": False,
                     "user": None,
                     "demoAuthEnabled": is_demo_auth_enabled(),
+                    "ephemeralStorage": _ephemeral_storage_enabled(),
                 }
             ),
             200,
@@ -232,6 +238,7 @@ def auth_me():
                     "badgeNumber": user.get("badgeNumber"),
                 },
                 "demoAuthEnabled": is_demo_auth_enabled(),
+                "ephemeralStorage": _ephemeral_storage_enabled(),
             }
         ),
         200,

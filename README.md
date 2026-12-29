@@ -142,7 +142,7 @@ The repository provides a single multi-stage [Dockerfile](Dockerfile) that build
 | `TESSERACT_CMD` | Path to the `tesseract` binary (e.g. `/usr/bin/tesseract` in Docker) |
 | `NETQ_DB_PATH` | SQLite database file path (e.g. `/var/data/netq_check.sqlite3` on persistent disk) |
 | `NETQ_UPLOADS_DIR` | Directory for persisted label images (e.g. `/var/data/uploads/images`) |
-| `NETQ_AUTH_SECRET` | Secret key for HMAC-SHA256 session tokens (auto-generated in `render.yaml`) |
+| `NETQ_AUTH_SECRET` | Optional external secret key for HMAC-SHA256 session tokens; otherwise generated beside the SQLite DB |
 | `NETQ_ENABLE_DEMO_AUTH` | Set `"true"` to enable `/api/auth/demo-login` academic demo personas, `"false"` to disable |
 | `NETQ_DEMO_INSPECTOR_PASSWORD`, `NETQ_DEMO_SUPERVISOR_PASSWORD`, `NETQ_DEMO_ADMIN_PASSWORD` | Optional custom passwords for seeded demo user accounts (`auth_service.py`) |
 | `ALLOWED_ORIGINS` | Comma-separated CORS allowlist when frontend and backend use separate origins |
@@ -152,7 +152,7 @@ The repository provides a single multi-stage [Dockerfile](Dockerfile) that build
 
 - **Official Live Deployment:** [https://netq-check.onrender.com/](https://netq-check.onrender.com/) (GitHub Pages at `https://rahulkrsah04.github.io/NetQ-Check/` serves only a lightweight redirect notice forwarding to Render).
 - **Free Plan (`$0/month`):** Deploy directly from `Dockerfile` on branch `deploy/render-production` (`--workers 1 --threads 2`, `OMP_THREAD_LIMIT=1`). Free web services spin down after inactivity and use ephemeral local storage (SQLite DB and uploaded images reset on container sleep or redeploy).
-- **Starter Plan (`render.yaml` Blueprint):** Configures a `1 GB` Render Persistent Disk mounted at `/var/data` (`NETQ_DB_PATH` and `NETQ_UPLOADS_DIR`) so inspection history and uploaded images persist across restarts and redeployments.
+- **Free-only Blueprint:** `render.yaml` uses `plan: free`, no disk or paid database, and marks storage as ephemeral. Accounts, sessions, inspections, audit records and images can be lost on an idle shutdown, restart or deploy. Export reports before leaving; use the live site for demonstration, not authoritative archival records. A long-term deployment requires separately configured durable storage. The free configuration keeps the generated signing secret beside the database so old sessions are invalidated when the instance data is lost.
 
 ---
 
@@ -181,7 +181,7 @@ npm run build
 
 ```text
 Dockerfile                   Multi-stage Node (Vite build) + Python/Flask/Gunicorn/Tesseract image
-render.yaml                  Render Blueprint (Docker Web Service + /var/data Persistent Disk)
+render.yaml                  Render Blueprint (free Docker web service; ephemeral storage)
 .env.example                 Environment variable reference template
 .dockerignore                Excludes node_modules, dist, DB files, uploads, benchmarks, and Python tests
 python-backend/

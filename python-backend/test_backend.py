@@ -3,7 +3,9 @@ Unit & Flask API tests for NetQ Check Python + OpenCV preprocessing backend.
 """
 
 import io
+import os
 import unittest
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -44,6 +46,13 @@ class TestOpenCVBackend(unittest.TestCase):
         self.assertEqual(data["status"], "ok")
         self.assertIn("opencvVersion", data)
         self.assertIn("pythonVersion", data)
+
+    def test_ephemeral_storage_warning_contract(self):
+        for value, expected in [("true", True), ("false", False)]:
+            with patch.dict(os.environ, {"NETQ_EPHEMERAL_STORAGE": value}):
+                self.assertEqual(self.client.get("/health").get_json()["ephemeralStorage"], expected)
+                self.assertEqual(self.client.get("/api/auth/me").get_json()["ephemeralStorage"], expected)
+                self.assertEqual(self.client.get("/api/auth/me", headers=self.auth_headers).get_json()["ephemeralStorage"], expected)
 
     def test_preprocess_preserves_aspect_ratio_and_returns_png(self):
         raw = make_synthetic_label(800, 400)

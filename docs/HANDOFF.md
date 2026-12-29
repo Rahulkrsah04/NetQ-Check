@@ -22,6 +22,6 @@ The review branch already includes the Phase 5 edits captured in the supplied ZI
 git push -u origin review/netq-completion
 ```
 
-Then open a pull request targeting deploy/render-production; wait for CI and confirm persistent storage before merging. A production merge/deploy may trigger service replacement, so perform it only once ready.
+Then open a pull request targeting deploy/render-production; wait for CI and confirm the intended storage mode before merging (the Free demo has ephemeral storage and cannot guarantee archival retention). A production merge/deploy may trigger service replacement, so perform it only once ready.
 
 Alternatively run the clean source folder directly as a standalone copy; it has no Git remote and no private database.

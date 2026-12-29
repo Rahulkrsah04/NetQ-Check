@@ -6,6 +6,7 @@ import { DEMO_USERS, ROLES } from '../services/auth/authService';
 import Button from '../components/ui/Button';
 import Logo from '../components/ui/Logo';
 import ThemeToggle from '../components/ui/ThemeToggle';
+import EphemeralStorageNotice from '../components/ui/EphemeralStorageNotice';
 import toast from 'react-hot-toast';
 
 export default function LoginPage() {
@@ -23,6 +24,7 @@ export default function LoginPage() {
     loginDemo,
     register,
     demoAuthEnabled,
+    ephemeralStorage,
     backendReachable,
     authNotice,
     clearAuthNotice,
@@ -160,6 +162,8 @@ export default function LoginPage() {
             </div>
           </div>
         )}
+
+        {ephemeralStorage && <EphemeralStorageNotice />}
 
         {(error || authNotice) && (
           <div className="flex items-start gap-2 p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/60 rounded-lg text-sm text-red-700 dark:text-red-300 mb-4">

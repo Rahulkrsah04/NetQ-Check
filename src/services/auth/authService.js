@@ -163,6 +163,7 @@ export async function fetchServerSession(fetchImpl = fetch) {
         authenticated: false,
         user: null,
         demoAuthEnabled: Boolean(data?.demoAuthEnabled),
+        ephemeralStorage: Boolean(data?.ephemeralStorage),
         backendReachable: response.status < 500,
         status: response.status,
         error: data?.error || `Authentication check failed (HTTP ${response.status}).`,
@@ -180,6 +181,7 @@ export async function fetchServerSession(fetchImpl = fetch) {
       authenticated: false,
       user: null,
       demoAuthEnabled: Boolean(data?.demoAuthEnabled),
+      ephemeralStorage: Boolean(data?.ephemeralStorage),
       backendReachable: true,
     };
   } catch (err) {

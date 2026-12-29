@@ -22,6 +22,7 @@ const AuthContext = createContext(null);
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [demoAuthEnabled, setDemoAuthEnabled] = useState(false);
+  const [ephemeralStorage, setEphemeralStorage] = useState(false);
   const [backendReachable, setBackendReachable] = useState(true);
   const [authNotice, setAuthNotice] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -30,6 +31,7 @@ export function AuthProvider({ children }) {
     try {
       const session = await fetchServerSession();
       setDemoAuthEnabled(Boolean(session?.demoAuthEnabled));
+      if (session?.backendReachable !== false) setEphemeralStorage(Boolean(session?.ephemeralStorage));
       setBackendReachable(session?.backendReachable !== false);
       if (session?.authenticated && session.user) {
         setUser(session.user);
@@ -116,6 +118,7 @@ export function AuthProvider({ children }) {
         user,
         loading,
         demoAuthEnabled,
+        ephemeralStorage,
         backendReachable,
         authNotice,
         clearAuthNotice: () => setAuthNotice(null),
