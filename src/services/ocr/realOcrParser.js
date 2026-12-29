@@ -250,8 +250,8 @@ export function extractMRP(text) {
     };
   }
 
-  const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
-  const cleanedText = safeContextualClean(text);
+  const lines = text.replace(/((?:\brs\.?|₹|\binr)\s*\d+)\s*\.\s+(\d{2})\b/gi, '$1.$2').split('\n').map(l => l.trim()).filter(Boolean);
+  const cleanedText = safeContextualClean(text).replace(/((?:\brs\.?|₹|\binr)\s*\d+)\s*\.\s+(\d{2})\b/gi, "$1.$2");
 
   // 1. Strict Physical Package MRP regex (requires packaging context)
   // 1. Strict Physical Package MRP regex (requires packaging context)
@@ -273,7 +273,7 @@ export function extractMRP(text) {
   let uncertainCorrection = false;
 
   // Strip parenthetical USP/unit-rate annotations like "(Rs.0.28/g)" before scanning MRP values
-  const stripInlineUsp = (s) => s.replace(/\(\s*(?:rs\.?|inr|₹)?\s*[\d.,]+\s*\/\s*(?:kg|g|gm|gms|ml|l|ltr|unit|pc|100\s*g|100\s*ml)\s*\)/gi, ' ');
+  const stripInlineUsp = (s) => s.replace(/\(\s*(?:rs\.?|inr|₹)\s*[\d., ]+[^)\n]*\)/gi, ' ').replace(/\(\s*(?:rs\.?|inr|₹)?\s*[\d.,]+\s*\/\s*(?:kg|g|gm|gms|ml|l|ltr|unit|pc|100\s*g|100\s*ml)\s*\)/gi, ' ');
 
   const cleanedForMrp = stripInlineUsp(cleanedText);
   const pkgMatch =
@@ -287,6 +287,7 @@ export function extractMRP(text) {
   let multiLineMatch = null;
   if (!pkgMatch) {
     const scanLookaheadLine = (headerLine, candidateLine) => {
+      if (/^(?:usp|unit\s*sale\s*price)\b/i.test(candidateLine)) return null;
       if (/^(?:batch|lot|b\.?\s*no|\(?incl|\(?inclusive|usp|unit\s*sale\s*price|for\s*sale)/i.test(candidateLine) &&
           !/(?:rs\.?|₹|inr)\s*[\d,]+/i.test(candidateLine)) {
         return null;
@@ -603,7 +604,7 @@ export function extractManufacturer(text) {
     }
 
     const rawVal = cleanManufacturerLead(keptLines.join(', ').replace(/\s+/g, ' ').replace(/^[:\-,\s]+/, '').trim());
-    if (rawVal.length > 4 && !/^\d+$/.test(rawVal) && /[a-zA-Z]{3,}/.test(rawVal)) {
+    if (rawVal.length > 4 && !rawVal.includes("@") && !/^\d+$/.test(rawVal) && /[a-zA-Z]{3,}/.test(rawVal)) {
       const hasPin = /\b\d{3}\s?\d{3}\b/.test(rawVal) ? 1 : 0;
       const hasOrg = /\b(?:ltd|limited|pvt|private|inc|corp|agro|foods|chemicals|consumer|products|industries|india)\b/i.test(rawVal) ? 1 : 0;
       const score = hasPin * 30 + hasOrg * 20 + Math.min(rawVal.length, 120);
@@ -611,7 +612,7 @@ export function extractManufacturer(text) {
         value: rawVal,
         originalValue: match[0].trim(),
         confidence: MANUFACTURER_ADDRESS_RE.test(rawVal) ? 0.92 : 0.70,
-        manualVerificationRequired: !MANUFACTURER_ADDRESS_RE.test(rawVal),
+        manualVerificationRequired: !MANUFACTURER_ADDRESS_RE.test(rawVal) || /[|[\]@]|\b(?:lot\s+no|characters?\s+of|approx\.?\s+values|nutrition|serving)\b/i.test(rawVal),
         score,
       });
     }
@@ -1082,6 +1083,7 @@ export function extractProductNameAndBrand(text, imageType = 'Front Label') {
     if (words.length === 0) return;
     const hasCommodity = identityCommodity.test(cleaned) || commodityKeywordRegex.test(cleaned) ? 1 : 0;
     const isSentence = /\b(?:is|are|was|with|that|owing|please|visit|scan)\b/i.test(cleaned) && words.length > 5;
+    if (/[:;]|\b(?:and|or|brand|with|of)\s*$/i.test(cleaned)) return;
     if (isSentence || (words.length > 7) || (!hasCommodity && words.length === 1)) return;
     if (words.length > 2 && /\b(?:in|of|for|and)\b/i.test(cleaned) && /[,;]/.test(cleaned)) return;
 

@@ -94,6 +94,8 @@ def extract_mrp(text: str) -> Dict[str, Any]:
         return compact, was_ocr_zero
 
     def _strip_parenthesized_usp(line_txt: str) -> str:
+        # Parenthesized secondary currency is a rate/annotation, not the main price.
+        line_txt = re.sub(r"\(\s*(?:rs\.?|₹|inr)\s*[\d., ]+[^)\n]*\)", "", line_txt, flags=re.IGNORECASE)
         return re.sub(
             r"\([^)]*(?:rs\.?|₹|inr|per|\/|\-)\s*[\d.]*\s*(?:per|\/|\-)?\s*(?:kg|g|gm|gms|ml|l|ltr|100\s*g|100\s*ml|9\b)[^)]*\)",
             "",
@@ -102,10 +104,10 @@ def extract_mrp(text: str) -> Dict[str, Any]:
         )
 
     pkg_matches = (
-        list(package_mrp_re.finditer(cleaned_text))
-        or list(ocr_variant_re.finditer(cleaned_text))
-        or list(tax_clause_re.finditer(cleaned_text))
-        or list(trailing_mrp_re.finditer(cleaned_text))
+        list(package_mrp_re.finditer(_strip_parenthesized_usp(cleaned_text)))
+        or list(ocr_variant_re.finditer(_strip_parenthesized_usp(cleaned_text)))
+        or list(tax_clause_re.finditer(_strip_parenthesized_usp(cleaned_text)))
+        or list(trailing_mrp_re.finditer(_strip_parenthesized_usp(cleaned_text)))
     )
 
     # Check if multiple distinct MRP-like values appear on the same label
@@ -131,13 +133,15 @@ def extract_mrp(text: str) -> Dict[str, Any]:
                     for j in search_indices:
                         cand_raw = lines[j]
                         cand = _strip_parenthesized_usp(cand_raw)
+                        if re.match(r"^(?:usp|unit\s*sale\s*price)\b", cand_raw, re.IGNORECASE):
+                            continue
                         if re.match(r"^(?:batch|lot|b\.?\s*no|\(?incl|\(?inclusive|usp|unit\s*sale\s*price|for\s*sale)", cand, re.IGNORECASE) and not re.search(
                             r"(?:rs\.?|₹|inr)\s*[\d,]+", cand, re.IGNORECASE
                         ):
                             continue
                         if require_currency:
                             pm = re.search(
-                                r"(?:rs\.?|₹|inr|re\.?)\s*([\d,]+(?:\s*\.\s*(?:\d{1,2}|[OoGgQq]{2}))?)(?!\d|\s*(?:%|percent|off))\b(?:\s*\/\-)?",
+                                r"(?:\b(?:rs\.?|inr|re\.?)|₹)\s*([\d,]+(?:\s*\.\s*(?:\d{1,2}|[OoGgQq]{2}))?)(?!\d|\s*(?:%|percent|off))\b(?:\s*\/\-)?",
                                 cand,
                                 re.IGNORECASE,
                             )
@@ -454,12 +458,12 @@ def extract_manufacturer(text: str) -> Dict[str, Any]:
                 kept_lines.append(cleaned_ln)
 
         raw_val = _clean_manufacturer_lead(re.sub(r"^[:\-,\s]+", "", re.sub(r"\s+", " ", ", ".join(kept_lines))).strip())
-        if len(raw_val) > 4 and not raw_val.isdigit() and re.search(r"[a-zA-Z]{3,}", raw_val):
+        if len(raw_val) > 4 and not raw_val.isdigit() and re.search(r"[a-zA-Z]{3,}", raw_val) and "@" not in raw_val:
             has_pin = 1 if re.search(r"\b\d{3}\s?\d{3}\b", raw_val) else 0
             has_org = 1 if re.search(r"\b(?:ltd|limited|pvt|private|inc|corp|agro|foods|chemicals|consumer|products|industries|india)\b", raw_val, re.IGNORECASE) else 0
             score = has_pin * 30 + has_org * 20 + min(len(raw_val), 120)
             candidates.append(
-                {"value": raw_val, "originalValue": match.group(0).strip(), "confidence": 0.90 if MANUFACTURER_ADDRESS_RE.search(raw_val) else 0.70, "manualVerificationRequired": not bool(MANUFACTURER_ADDRESS_RE.search(raw_val)), "score": score}
+                {"value": raw_val, "originalValue": match.group(0).strip(), "confidence": 0.90 if MANUFACTURER_ADDRESS_RE.search(raw_val) else 0.70, "manualVerificationRequired": not bool(MANUFACTURER_ADDRESS_RE.search(raw_val)) or bool(re.search(r"[|\[\]@]|\b(?:lot\s+no|characters?\s+of|approx\.?\s+values|nutrition|serving)\b", raw_val, re.IGNORECASE)), "score": score}
             )
 
     if candidates:
@@ -883,6 +887,8 @@ def extract_product_name_and_brand(text: str, image_type: str = "Front Label") -
         if not words:
             continue
         has_comm = 1 if identity_commodity.search(cleaned) else 0
+        if re.search(r"[:;]|\b(?:and|or|brand|with|of)\s*$", cleaned, re.IGNORECASE):
+            continue
         if re.search(r"\b(?:is|are|was|with|that|owing|please|visit|scan)\b", cleaned, re.IGNORECASE) and len(words) > 5:
             continue
 

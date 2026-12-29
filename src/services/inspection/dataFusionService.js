@@ -177,11 +177,11 @@ export function fuseMultiImageScan(labelScanResults = []) {
     if (!CONFLICT_CHECK_FIELDS.has(key)) {
       const sorted = [...occurrences].sort((a, b) => {
         if (key === 'productName' || key === 'brand') {
-          if (Math.abs(b.confidence - a.confidence) > 0.03) {
-            return b.confidence - a.confidence;
-          }
-          const aFront = /front/i.test(a.imageLabel) ? 1 : 0;
-          const bFront = /front/i.test(b.imageLabel) ? 1 : 0;
+          const aVerified = Number(!a.rawField.manualVerificationRequired && a.confidence >= .75);
+          const bVerified = Number(!b.rawField.manualVerificationRequired && b.confidence >= .75);
+          if (aVerified !== bVerified) return bVerified - aVerified;
+          const aFront = /front/i.test(a.imageLabel) && a.confidence >= .50 ? 1 : 0;
+          const bFront = /front/i.test(b.imageLabel) && b.confidence >= .50 ? 1 : 0;
           if (aFront !== bFront) return bFront - aFront;
         } else if (key === 'manufacturer' || key === 'consumerCare') {
           const aBack = /back|side/i.test(a.imageLabel) ? 1 : 0;

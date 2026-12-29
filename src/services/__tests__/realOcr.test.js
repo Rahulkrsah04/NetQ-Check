@@ -10,6 +10,7 @@ import {
   safeContextualClean,
   extractProductNameAndBrand,
   extractManufacturer,
+  extractMRP,
 } from '../ocr/realOcrParser.js';
 import { ocrService, scoreOcrReadability, rotateNormalizedBox, mergePassExtractions } from '../ocrService.js';
 import { fuseMultiImageScan } from '../inspection/dataFusionService.js';
@@ -295,6 +296,8 @@ export async function runRealOcrTestSuite() {
   assert(parsedNutrelaJs.manufacturer.value === 'Patanjali Foods Limited', 'Strips leading "Ee [124]" and trailing "X, AAUSERS" noise from Manufacturer');
   assert(parsedNutrelaJs.manufactureDate.value === '25/08/26' && parsedNutrelaJs.expiryDate.value === '24/08/27', 'Pairs columnar Pkg. Date and Use by Date chronologically');
 
+  const mixedPrice = extractMRP('MRP; USP: oe\npi oe Gacrs. 0. 28-8)\nRs 55. 00(Rs. 0.289)');
+  assert(mixedPrice.packageMRP === '₹55.00', 'Parenthesized damaged USP cannot replace the printed package price');
   // Regression: label evidence, not guessed words, must identify a product.
   const noisyIdentity = 'giotelN kote in dal, egg, wheat, milk\n1, at, 12%, Patanjali Foods Limited';
   const noisyResult = extractProductNameAndBrand(noisyIdentity, 'Back Label');

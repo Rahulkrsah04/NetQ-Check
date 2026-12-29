@@ -145,9 +145,13 @@ def fuse_multi_image_declarations(image_results: List[Dict[str, Any]]) -> Dict[s
 
         # Prefer Back Label for statutory details & higher confidence
         def rank_candidate(c: Dict[str, Any]) -> tuple:
-            is_back = 1 if ("back" in (c.get("sourceImageType") or "").lower() and key != "productName") else 0
+            label_type = (c.get("sourceImageType") or "").lower()
+            is_back = int("back" in label_type)
             no_review = 0 if c.get("manualVerificationRequired") else 1
-            return (no_review, round(float(c.get("confidence") or 0.0), 4), is_back)
+            confidence = round(float(c.get("confidence") or 0.0), 4)
+            if key in ("productName", "brand"):
+                return (no_review, int("front" in label_type and confidence >= .50), confidence)
+            return (no_review, confidence, is_back)
 
         ranked = sorted(candidates, key=rank_candidate, reverse=True)
         winner = dict(ranked[0])
