@@ -8,6 +8,9 @@
 import {
   parseRealImageDeclarations,
   safeContextualClean,
+  extractProductNameAndBrand,
+  extractManufacturer,
+  extractMRP,
 } from '../ocr/realOcrParser.js';
 import { ocrService, scoreOcrReadability, rotateNormalizedBox, mergePassExtractions } from '../ocrService.js';
 import { fuseMultiImageScan } from '../inspection/dataFusionService.js';
@@ -292,6 +295,23 @@ export async function runRealOcrTestSuite() {
   assert(parsedNutrelaJs.mrp.value === '₹55.00', 'Prioritizes Rs. 55.00 over bare single-digit "7" when (Rs.0.28/g) sits inline');
   assert(parsedNutrelaJs.manufacturer.value === 'Patanjali Foods Limited', 'Strips leading "Ee [124]" and trailing "X, AAUSERS" noise from Manufacturer');
   assert(parsedNutrelaJs.manufactureDate.value === '25/08/26' && parsedNutrelaJs.expiryDate.value === '24/08/27', 'Pairs columnar Pkg. Date and Use by Date chronologically');
+
+  const mixedPrice = extractMRP('MRP; USP: oe\npi oe Gacrs. 0. 28-8)\nRs 55. 00(Rs. 0.289)');
+  assert(mixedPrice.packageMRP === '₹55.00', 'Parenthesized damaged USP cannot replace the printed package price');
+  // Regression: label evidence, not guessed words, must identify a product.
+  const noisyIdentity = 'giotelN kote in dal, egg, wheat, milk\n1, at, 12%, Patanjali Foods Limited';
+  const noisyResult = extractProductNameAndBrand(noisyIdentity, 'Back Label');
+  assert(noisyResult.productName.value === null && noisyResult.brand.value === null, 'Nutrition and allergen fragments cannot become product or brand');
+  const noisyCompany = extractManufacturer(noisyIdentity);
+  assert(noisyCompany.value === 'Patanjali Foods Limited' && noisyCompany.manualVerificationRequired, 'Company name alone is preserved and flagged for address review');
+  const realIdentity = extractProductNameAndBrand('NUTRELA\nSOYAIGHUNKS\nAlso available\nMini Chunks', 'Front Label');
+  assert(realIdentity.productName.value === 'NUTRELA SOYA Chunks' && realIdentity.productName.manualVerificationRequired, 'Adjacent printed identity repaired conservatively and flagged');
+  const otherIdentity = extractProductNameAndBrand('Brand: VoltEdge\nProduct Name: Electric Kettle 1.5L', 'Back Label');
+  assert(otherIdentity.brand.value === 'VoltEdge' && otherIdentity.productName.value === 'Electric Kettle 1.5L', 'Accepts explicit declarations from a non-food product without brand dictionary');
+  const lowConfidence = parseRealImageDeclarations('Tata Iodised Salt\nMRP Rs. 28\nNet Qty 1 kg', {
+    imageType: 'Front Label', lines: [{ text: 'Tata Iodised Salt', confidence: 42 }]
+  });
+  assert(lowConfidence.productName.confidence <= .42 && lowConfidence.productName.manualVerificationRequired, 'Low actual OCR confidence cannot be inflated by the parser');
 
   console.log('\n============================================================');
   console.log(` Test Execution Complete: ${passed} Passed, ${failed} Failed`);

@@ -58,6 +58,23 @@ export function safeContextualClean(rawText) {
     .replace(/(net\s*(?:qty|quantity|wt|weight|vol|volume)\s*[:-]?\s*)O(\d+)/gi, (match, p1, p2) => `${p1}0${p2}`);
 }
 
+// Identity fields need label identity evidence, not merely a familiar food word
+// inside a nutrition/allergen chart or the manufacturer's legal name.
+const IDENTITY_SECTION_RE = /\b(?:allergen(?:s|\s+information)?|may\s+contain|traces\s+of|ingredients?|nutrition(?:al)?\s+(?:facts|information|values)|protein\s+content|comparative\s+chart|per\s+serv(?:e|ing)|servings?\s+per|also\s+available|consumer\s+care|customer\s+care|manufactured\s+by|marketed\s+by|packed\s+by|factory\s+address|identification\s+of\s+packaging|unit\s+code|lot\s+no|fssai|license\s+no|store\s+in|keep\s+away|directions\s+for\s+use|www\.|pvt\.?\s*\s*ltd\.?|private\s+limited|limited|llp|industries)\b/i;
+const IDENTITY_FOOD_RE = /\b(?:dal|egg|eggs|wheat|milk|soy|soya|peanuts?|nuts?|gluten|fish|sesame|rice|sugar|salt)\b/gi;
+export function isNonProductIdentityLine(value) {
+  const line = String(value || '').trim();
+  if (IDENTITY_SECTION_RE.test(line) || /\b(?:get|free|extra|save|offer)\b.*\d+|\d+\s*(?:g|kg|ml|l|%)\s*(?:extra|free|off|protein)\b/i.test(line)) return true;
+  if (/@|https?:\/\/|\b\d{5,}\b/.test(line)) return true;
+  const foodCount = (line.match(IDENTITY_FOOD_RE) || []).length;
+  return foodCount >= 2 && ((line.match(/[,;]/g) || []).length >= 1 || /\b(?:in|contains?|with|traces)\s+(?:dal|eggs?|wheat|milk|soy|peanuts?|nuts?|gluten|fish|sesame)\b/i.test(line));
+}
+
+const MANUFACTURER_ADDRESS_RE = /\b(?:\d{3}\s?\d{3}|road|rd\.?|street|plot|sector|floor|block|estate|chambers|industrial|point|marg|nagar|district|dist\.?|village|p\.?o\.?|pin|mumbai|delhi|indore|bengal|pradesh|maharashtra|bangalore|bengaluru|kolkata|chennai|hyderabad|pune|manesar|rajkot|gujarat)\b/i;
+function cleanManufacturerLead(value) {
+  return String(value || '').replace(/^(?:(?:[\d.]+\s*%?|at|of|in|[a-z])\s*[,;|]\s*)+/i, '').replace(/^[Ee[\]()\d\s|:-]+(?=[A-Z][a-z]{2,})/, '').trim();
+}
+
 const VALID_SHORT_BRAND_REGEX = /^[A-Z0-9][A-Z0-9&]{1,3}$/;
 
 /**
@@ -173,6 +190,7 @@ export function assessDeclarationValueQuality(fieldKey, value, confidence = 0) {
   }
 
   if (fieldKey === 'brand') {
+    if (isNonProductIdentityLine(str)) return { isValid: false, needsReview: false, reason: 'non_identity_label_text' };
     if (/[:;!?]$/.test(str)) {
       return { isValid: false, needsReview: false, reason: 'trailing_punctuation_fragment' };
     }
@@ -187,6 +205,7 @@ export function assessDeclarationValueQuality(fieldKey, value, confidence = 0) {
   }
 
   if (fieldKey === 'productName') {
+    if (isNonProductIdentityLine(str)) return { isValid: false, needsReview: false, reason: 'non_identity_label_text' };
     if (alphaCount < 3) {
       return { isValid: false, needsReview: false, reason: 'insufficient_alphabetic_content' };
     }
@@ -231,8 +250,8 @@ export function extractMRP(text) {
     };
   }
 
-  const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
-  const cleanedText = safeContextualClean(text);
+  const lines = text.replace(/((?:\brs\.?|₹|\binr)\s*\d+)\s*\.\s+(\d{2})\b/gi, '$1.$2').split('\n').map(l => l.trim()).filter(Boolean);
+  const cleanedText = safeContextualClean(text).replace(/((?:\brs\.?|₹|\binr)\s*\d+)\s*\.\s+(\d{2})\b/gi, "$1.$2");
 
   // 1. Strict Physical Package MRP regex (requires packaging context)
   // 1. Strict Physical Package MRP regex (requires packaging context)
@@ -254,7 +273,7 @@ export function extractMRP(text) {
   let uncertainCorrection = false;
 
   // Strip parenthetical USP/unit-rate annotations like "(Rs.0.28/g)" before scanning MRP values
-  const stripInlineUsp = (s) => s.replace(/\(\s*(?:rs\.?|inr|₹)?\s*[\d.,]+\s*\/\s*(?:kg|g|gm|gms|ml|l|ltr|unit|pc|100\s*g|100\s*ml)\s*\)/gi, ' ');
+  const stripInlineUsp = (s) => s.replace(/\(\s*(?:rs\.?|inr|₹)\s*[\d., ]+[^)\n]*\)/gi, ' ').replace(/\(\s*(?:rs\.?|inr|₹)?\s*[\d.,]+\s*\/\s*(?:kg|g|gm|gms|ml|l|ltr|unit|pc|100\s*g|100\s*ml)\s*\)/gi, ' ');
 
   const cleanedForMrp = stripInlineUsp(cleanedText);
   const pkgMatch =
@@ -268,6 +287,7 @@ export function extractMRP(text) {
   let multiLineMatch = null;
   if (!pkgMatch) {
     const scanLookaheadLine = (headerLine, candidateLine) => {
+      if (/^(?:usp|unit\s*sale\s*price)\b/i.test(candidateLine)) return null;
       if (/^(?:batch|lot|b\.?\s*no|\(?incl|\(?inclusive|usp|unit\s*sale\s*price|for\s*sale)/i.test(candidateLine) &&
           !/(?:rs\.?|₹|inr)\s*[\d,]+/i.test(candidateLine)) {
         return null;
@@ -577,21 +597,22 @@ export function extractManufacturer(text) {
     const keptLines = [];
     for (const line of rawLines) {
       const normalizedLine = line.replace(/^[^a-zA-Z0-9]+/, '').trim();
-      if (stopLineRegex.test(normalizedLine)) break;
+      if (stopLineRegex.test(normalizedLine) || /^(?:ingredients|nutrition|allergen|comparative\s+chart|protein\s+content|serving)\b/i.test(normalizedLine)) break;
       // Strip trailing OCR artifact pipe/punctuation noise
       const cleanedLine = normalizedLine.replace(/\s*[|~]+\s*$/, '').replace(/,\s*$/, '').trim();
       if (cleanedLine) keptLines.push(cleanedLine);
     }
 
-    const rawVal = keptLines.join(', ').replace(/\s+/g, ' ').replace(/^[:\-,\s]+/, '').trim();
-    if (rawVal.length > 4 && !/^\d+$/.test(rawVal) && /[a-zA-Z]{3,}/.test(rawVal)) {
+    const rawVal = cleanManufacturerLead(keptLines.join(', ').replace(/\s+/g, ' ').replace(/^[:\-,\s]+/, '').trim());
+    if (rawVal.length > 4 && !rawVal.includes("@") && !/^\d+$/.test(rawVal) && /[a-zA-Z]{3,}/.test(rawVal)) {
       const hasPin = /\b\d{3}\s?\d{3}\b/.test(rawVal) ? 1 : 0;
       const hasOrg = /\b(?:ltd|limited|pvt|private|inc|corp|agro|foods|chemicals|consumer|products|industries|india)\b/i.test(rawVal) ? 1 : 0;
       const score = hasPin * 30 + hasOrg * 20 + Math.min(rawVal.length, 120);
       candidates.push({
         value: rawVal,
         originalValue: match[0].trim(),
-        confidence: 0.92,
+        confidence: MANUFACTURER_ADDRESS_RE.test(rawVal) ? 0.92 : 0.70,
+        manualVerificationRequired: !MANUFACTURER_ADDRESS_RE.test(rawVal) || /[|[\]@]|\b(?:lot\s+no|characters?\s+of|approx\.?\s+values|nutrition|serving)\b/i.test(rawVal),
         score,
       });
     }
@@ -604,12 +625,13 @@ export function extractManufacturer(text) {
       value: best.value,
       originalValue: best.originalValue,
       confidence: best.confidence,
+      manualVerificationRequired: best.manualVerificationRequired,
     };
   }
 
   // 2. Fallback: Search for corporate entities with standard company suffixes
   // (Pvt. Ltd., Private Limited, Limited, Ltd., LLP, Industries)
-  const companySuffixRegex = /\b([A-Z0-9&][A-Za-z0-9&.,'\-\s]{1,60}?\b(?:Pvt\.?\s*Ltd\.?|Private\s*Limited|Limited|Ltd\.?|LLP|Industries))\b/i;
+  const companySuffixRegex = /\b([A-Z0-9&][A-Za-z0-9&.,'\-\s]{1,60}?\b(?:Pvt\.?\s*Ltd\.?|Private\s*Limited|Limited|Ltd\.?|LLP|Industries(?:\s+Ltd\.?)?))(?=\s|[,;:]|$)/i;
   const nonCompanyFilter = /\b(?:limited\s*(?:offer|edition|time|period|stock|warranty)|nutrition|ingredients|directions|storage|instructions|serving)\b/i;
 
   const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
@@ -628,13 +650,17 @@ export function extractManufacturer(text) {
 
     const compMatch = line.match(companySuffixRegex);
     if (compMatch && compMatch[1]) {
-      const compName = cleanCompanyJunk(compMatch[1]);
+      const compName = cleanManufacturerLead(cleanCompanyJunk(compMatch[1]));
       if (compName.length >= 4 && /[a-zA-Z]{3,}/.test(compName)) {
-        let fullVal = cleanCompanyJunk(line);
+        const cleanedFull = cleanManufacturerLead(cleanCompanyJunk(line));
+        const nameIndex = cleanedFull.toLowerCase().indexOf(compName.toLowerCase());
+        const afterCompany = nameIndex >= 0 ? cleanedFull.slice(nameIndex + compName.length).replace(/^[:;,\s]+/, '').trim() : '';
+        let fullVal = compName;
+        if (afterCompany && MANUFACTURER_ADDRESS_RE.test(afterCompany) && !nonCompanyFilter.test(afterCompany)) fullVal += `, ${afterCompany}`;
         if (fullVal === compName && i + 1 < lines.length) {
           const nextLine = cleanCompanyJunk(lines[i + 1]);
           if (
-            nextLine &&
+            nextLine && MANUFACTURER_ADDRESS_RE.test(nextLine) &&
             !stopLineRegex.test(nextLine) &&
             !nonCompanyFilter.test(nextLine) &&
             !/mrp|net\s*qty|pkg\.?\s*date|use\s*by|best\s*before|\b\d{2}[/.-]\d{2}[/.-]\d{2,4}\b/i.test(nextLine) &&
@@ -661,7 +687,8 @@ export function extractManufacturer(text) {
     return {
       value: companyCandidates[0].value,
       originalValue: companyCandidates[0].originalValue,
-      confidence: 0.90,
+      confidence: MANUFACTURER_ADDRESS_RE.test(companyCandidates[0].value) ? 0.90 : 0.70,
+      manualVerificationRequired: true,
     };
   }
 
@@ -909,7 +936,7 @@ export function extractUnitSalePrice(text) {
  * @param {string} text
  * @returns {Object} { productName, brand }
  */
-export function extractProductNameAndBrand(text) {
+export function extractProductNameAndBrand(text, imageType = 'Front Label') {
   if (!text || typeof text !== 'string') {
     return {
       productName: { value: null, originalValue: null, confidence: 0 },
@@ -918,7 +945,7 @@ export function extractProductNameAndBrand(text) {
   }
 
   const isNoiseOrChromeLine = (line) => {
-    if (!line || line.length < 3) return true;
+    if (!line || line.length < 3 || isNonProductIdentityLine(line)) return true;
     // Mobile status bar time, signal/battery indicators (e.g. "2:17 al 56 E10", "10:45 5G 84%")
     if (/^\d{1,2}[:.]\d{2}\b/.test(line)) return true;
     if (/\b(?:lte|volte|4g|5g|wifi|kb\/s|mb\/s)\b/i.test(line)) return true;
@@ -940,7 +967,7 @@ export function extractProductNameAndBrand(text) {
       }
       const isValidWord =
         (/^[a-zA-Z]{3,}$/.test(stripped) && /[aeiouy]/i.test(stripped) && !/[bcdfghjklmnpqrstvwxz]{5,}/i.test(stripped)) ||
-        /^(?:mp|1l|\d+(?:g|kg|ml|l))$/i.test(stripped);
+        /^(?:mp|1l|\d+(?:\.\d+)?(?:g|kg|ml|l))$/i.test(stripped);
 
       if (isValidWord) {
         validWords.push(stripped);
@@ -955,7 +982,7 @@ export function extractProductNameAndBrand(text) {
     if (/^\d+\s+\d*\(/.test(line) || /\bservings?\b/i.test(line)) return true;
 
     // Reject lines with multiple 1-2 letter fragments (e.g. "Sera ANE TAN Sm Ya ee") unless a commodity keyword is present
-    const commodityKeywordRegex = /\b(?:salt|oil|rice|atta|flour|butter|soap|cream|powder|biscuits|tea|coffee|milk|water|sugar|dal|masala|juice|shampoo|toothpaste|detergent|iodised|evaporated|refined|commodity)\b/i;
+    const commodityKeywordRegex = /\b(?:salt|oil|rice|atta|flour|butter|soap|cream|powder|biscuits|tea|coffee|milk|water|sugar|dal|masala|juice|shampoo|toothpaste|detergent|iodised|evaporated|refined|commodity|kettle|toaster|mixer|charger|cable|bulb|speaker|bottle|container)\b/i;
     const shortLetterTokens = rawTokens.filter(t => t.replace(/[^a-zA-Z]/g, '').length <= 2);
     if (shortLetterTokens.length >= 2 && !commodityKeywordRegex.test(line)) {
       return true;
@@ -1001,15 +1028,42 @@ export function extractProductNameAndBrand(text) {
   };
 
   // Safe OCR repair for common packaging commodity words (e.g. "lodised" -> "Iodised")
-  const cleanTitle = (s) => s.replace(/\blodised\b/g, 'Iodised').replace(/\s+/g, ' ').trim();
+  const cleanTitle = (s) => s.replace(/\blodised\b/g, 'Iodised').replace(/\b(soya|soy)\s*[iIl]?([cg])hunks\b/gi, '$1 Chunks').replace(/[’‘®™©]+$/g, '').replace(/\s+/g, ' ').trim();
+  const isFront = /front/i.test(imageType);
+  const brandPattern = /\b(?:tata|amul|aashirvaad|fortune|parle|britannia|haldiram|nestle|dabur|patanjali|nutrela|dmart|d-mart|premia|itc|dettol|colgate|lifebuoy|surf\s*excel|freshglow|saffola|everest|catch|mdh|maggi|sunfeast|kissan)\b/i;
+  const identityCommodity = /\b(?:salt|oil|rice|atta|flour|butter|soap|cream|powder|biscuits|tea|coffee|milk|water|sugar|dal|masala|juice|shampoo|toothpaste|detergent|iodised|evaporated|refined|soya|soy|chunks|granules|jeera|cumin|turmeric|haldi|coriander|spices?|chilli|chilly|besan|ghee|paneer|curd|cheese|noodles|ketchup|sauce|pickle|honey|oats|muesli|cornflakes|vermicelli|sanitizer|cleaner|lotion|wash|paste|snacks?|pasta|chocolate|cookies?|wipes|batteries|pens?|pencils?|notebook|tissues|kettle|toaster|mixer|charger|cable|bulb|headphones|earphones|speaker|iron|fan|bottle|container|pressure cooker|towel|shoes|shirt|socks)\b/i;
+  const empty = () => ({ value: null, originalValue: null, confidence: 0 });
+  const makeBrand = (value, confidence, uncertain = false) => value && assessDeclarationValueQuality('brand', value, confidence).isValid
+    ? { value, originalValue: value, confidence, manualVerificationRequired: uncertain || confidence < 0.75 }
+    : empty();
 
-  const rawLines = text.split('\n').map(l => l.trim()).filter(Boolean);
+  const allLines = text.split('\n').map(l => l.trim()).filter(Boolean);
+  const adIndex = allLines.findIndex(l => /\b(?:also\s+available|other\s+variants|try\s+our)\b/i.test(l));
+  const rawLines = adIndex < 0 ? allLines : allLines.slice(0, adIndex);
   const candidates = [];
+  let explicitBrand = null;
+  let observedBrand = null;
+  for (let i = 0; i < rawLines.length; i++) {
+    const raw = rawLines[i];
+    const explicit = raw.match(/^(?:product\s*name|name\s*of\s*(?:the\s*)?(?:product|commodity)|generic\s*name|commodity\s*name)\s*[:=-]\s*(.+)$/i);
+    if (explicit && assessDeclarationValueQuality('productName', cleanTitle(explicit[1]), 0.90).isValid) candidates.push({name: cleanTitle(explicit[1]), original: explicit[1], score: 150, confidence: 0.90, explicit: true});
+    const labelBrand = raw.match(/^(?:brand(?:\s*name)?)\s*[:=-]\s*(.+)$/i);
+    if (labelBrand && !isNonProductIdentityLine(labelBrand[1])) explicitBrand = makeBrand(cleanTitle(labelBrand[1]), 0.88);
+    const clean = cleanTitle(raw);
+    const known = clean.match(brandPattern);
+    if (!known || isNonProductIdentityLine(clean) || clean.toLowerCase() !== known[0].toLowerCase()) continue;
+    observedBrand ||= makeBrand(known[0], isFront ? 0.88 : 0.70, !isFront);
+    // Adjacent printed brand and commodity lines are stronger than paragraphs.
+    const next = rawLines[i + 1] && cleanTitle(rawLines[i + 1]);
+    if (next && !isNoiseOrChromeLine(next) && identityCommodity.test(next) && next.split(/\s+/).length <= 6) {
+      candidates.push({name: `${clean} ${next}`, original: `${raw}\n${rawLines[i+1]}`, score: 125, confidence: 0.88, repaired: next.toLowerCase().replace(/\s+/g, '') !== rawLines[i+1].toLowerCase().replace(/\s+/g, '')});
+    }
+  }
 
   // 1. Check inline brand/product mentions inside sentences (e.g. "3 | Tata Salt is made with...", "nd Tata Salt is made with...")
   for (const rawLine of rawLines) {
     const inlineMatch = rawLine.match(/\b([A-Z][a-zA-Z0-9&'.-]{1,18}(?:\s+[A-Z][a-zA-Z0-9&'.-]{1,18}){1,3})\s+(?:is\s+made\s+with|provides|contains|'s\s+recyclable)\b/);
-    if (inlineMatch && inlineMatch[1] && !isNoiseOrChromeLine(inlineMatch[1])) {
+    if (inlineMatch && inlineMatch[1] && !isNoiseOrChromeLine(inlineMatch[1]) && (brandPattern.test(inlineMatch[1]) || identityCommodity.test(inlineMatch[1])) && !isNonProductIdentityLine(rawLine)) {
       const cleaned = cleanTitle(inlineMatch[1]);
       candidates.push({
         name: cleaned,
@@ -1022,16 +1076,18 @@ export function extractProductNameAndBrand(text) {
   // 2. Score standalone non-noise lines (prefer clean early title lines & commodity keywords)
   const commodityKeywordRegex = /\b(?:salt|oil|rice|atta|flour|butter|soap|cream|powder|biscuits|tea|coffee|milk|water|sugar|dal|masala|juice|shampoo|toothpaste|detergent|iodised|evaporated|refined|commodity|soya|chunks|granules|jeera|cumin|turmeric|haldi|coriander)\b/i;
 
-  const cleanLines = rawLines.filter(l => !isNoiseOrChromeLine(l));
+  const cleanLines = rawLines.filter(l => !/^(?:brand(?:\s*name)?|product\s*name|name\s*of\s*(?:the\s*)?(?:product|commodity)|generic\s*name|commodity\s*name)\s*[:=-]/i.test(l) && !isNoiseOrChromeLine(cleanTitle(l)));
   cleanLines.forEach((line, idx) => {
     const cleaned = cleanTitle(line).replace(/[\s:;,\-•·]+$/, '').trim();
     const words = cleaned.split(/\s+/).filter(Boolean);
     if (words.length === 0) return;
-    const hasCommodity = commodityKeywordRegex.test(cleaned) ? 1 : 0;
+    const hasCommodity = identityCommodity.test(cleaned) || commodityKeywordRegex.test(cleaned) ? 1 : 0;
     const isSentence = /\b(?:is|are|was|with|that|owing|please|visit|scan)\b/i.test(cleaned) && words.length > 5;
-    if (isSentence) return;
+    if (/[:;]|\b(?:and|or|brand|with|of)\s*$/i.test(cleaned)) return;
+    if (isSentence || (words.length > 7) || (!hasCommodity && words.length === 1)) return;
+    if (words.length > 2 && /\b(?:in|of|for|and)\b/i.test(cleaned) && /[,;]/.test(cleaned)) return;
 
-    const strayNoiseCount = words.filter(w => !/^[a-zA-Z]{2,}[®™©.,-]*$/.test(w) && !/^\d+(?:g|kg|ml|l)$/i.test(w)).length;
+    const strayNoiseCount = words.filter(w => !/^[a-zA-Z]{2,}[®™©.,-]*$/.test(w) && !/^\d+(?:\.\d+)?(?:g|kg|ml|l)$/i.test(w)).length;
     const clippedTwoCharCount = words.filter(w => /^[A-Z][a-z]$/.test(w.replace(/[^a-zA-Z]/g, ''))).length;
 
     // Early lines on the label strongly correlate with product title; penalize lines with OCR junk/clipped tokens
@@ -1039,6 +1095,7 @@ export function extractProductNameAndBrand(text) {
     if (words.length >= 2 && words.length <= 6) score += 20;
     if (words.length === 1) score -= 12;
     if (hasCommodity) score += 22;
+    if (brandPattern.test(cleaned)) score += 28;
 
     const conf = strayNoiseCount >= 2 || clippedTwoCharCount >= 1 || (words.length === 1 && !hasCommodity) ? 0.60 : 0.80;
 
@@ -1046,72 +1103,32 @@ export function extractProductNameAndBrand(text) {
       name: cleaned,
       score,
       confidence: conf,
+      original: line,
+      repaired: cleaned.toLowerCase().replace(/\s+/g, '') !== line.toLowerCase().replace(/\s+/g, ''),
     });
   });
 
   const recognizedBrandRegex = /\b(?:tata|amul|aashirvaad|fortune|parle|britannia|haldiram|nestle|dabur|patanjali|nutrela|itc|dettol|colgate|lifebuoy|surf\s*excel|freshglow|saffola|everest|catch|mdh|maggi|sunfeast|kissan)\b/i;
 
-  if (candidates.length > 0) {
-    candidates.sort((a, b) => b.score - a.score);
-    const best = candidates[0];
-
-    const hasCommodity = commodityKeywordRegex.test(best.name);
-    const hasBrand = recognizedBrandRegex.test(best.name);
+  candidates.sort((a, b) => b.score - a.score);
+  for (const best of candidates) {
+    const hasCommodity = identityCommodity.test(best.name);
+    const brandMatch = best.name.match(recognizedBrandRegex) || best.name.match(brandPattern);
     const words = best.name.split(/\s+/).filter(Boolean);
-    const isTitleCase = words.length >= 2 && words.length <= 5 && words.every(w => /^[A-Z][a-zA-Z0-9&'.-]{2,}$/.test(w));
-
-    // Reject candidates that have no commodity, no brand, and are not clean Title-Case phrases
-    if (hasCommodity || hasBrand || (isTitleCase && best.score >= 55)) {
-      const nameCheck = assessDeclarationValueQuality('productName', best.name, best.confidence);
-      if (!nameCheck.isValid) {
-        return {
-          productName: {
-            value: null,
-            originalValue: best.name,
-            confidence: 0,
-            rejectedAsNoise: true,
-            rejectionReason: nameCheck.reason,
-          },
-          brand: { value: null, originalValue: null, confidence: 0 },
-        };
-      }
-
-      const brandMatch = best.name.match(recognizedBrandRegex);
-      const rawLeadToken = (best.name.split(' ')[0] || '').replace(/[,:;!?]+$/, '');
-      const candidateBrand = brandMatch ? brandMatch[0] : rawLeadToken;
-      const brandConf = Math.round(Math.min(0.80, best.confidence - 0.05) * 100) / 100;
-      const brandCheck = assessDeclarationValueQuality('brand', candidateBrand, brandConf);
-      const brandNeedsReview = brandCheck.needsReview || (nameCheck.needsReview && !brandMatch);
-
-      return {
-        productName: {
-          value: best.name,
-          originalValue: best.name,
-          confidence: best.confidence,
-          ...(nameCheck.needsReview ? { manualVerificationRequired: true } : {}),
-        },
-        brand: brandCheck.isValid
-          ? {
-              value: candidateBrand,
-              originalValue: candidateBrand,
-              confidence: brandConf,
-              ...(brandNeedsReview ? { manualVerificationRequired: true } : {}),
-            }
-          : {
-              value: null,
-              originalValue: candidateBrand,
-              confidence: 0,
-              rejectedAsNoise: true,
-              rejectionReason: brandCheck.reason,
-            },
-      };
-    }
+    const isTitleCase = words.length >= 2 && words.length <= 6 && words.every(w => /^[A-Z][a-zA-Z0-9&'.-]{2,}$/.test(w) || /^\d+(?:\.\d+)?(?:g|kg|ml|l)$/i.test(w));
+    const hasBrand = Boolean(brandMatch);
+    // No arbitrary first token as a confirmed brand, and no generic paragraph as a product name.
+    if (!(best.explicit || hasCommodity || (isFront && isTitleCase && best.score >= 70))) continue;
+    const conf = best.repaired ? Math.min(best.confidence, 0.69) : (!best.explicit && !hasBrand && !(isFront && hasCommodity && isTitleCase) ? Math.min(best.confidence, 0.69) : best.confidence);
+    const nameCheck = assessDeclarationValueQuality('productName', best.name, conf);
+    if (!nameCheck.isValid) continue;
+    const brand = explicitBrand?.value ? explicitBrand : (brandMatch ? makeBrand(brandMatch[0], isFront ? 0.85 : 0.70, !isFront) : observedBrand || empty());
+    return {
+      productName: { value: best.name, originalValue: best.original || best.name, confidence: conf, manualVerificationRequired: Boolean(best.repaired || !best.explicit && !isFront || nameCheck.needsReview || conf < 0.75) },
+      brand,
+    };
   }
-
-  return {
-    productName: { value: null, originalValue: null, confidence: 0 },
-    brand: { value: null, originalValue: null, confidence: 0 },
-  };
+  return { productName: empty(), brand: explicitBrand?.value ? explicitBrand : observedBrand || empty() };
 }
 
 /**
@@ -1360,8 +1377,25 @@ export function parseRealImageDeclarations(rawText, imageMeta = {}) {
   const careRes = extractConsumerCare(text);
   const countryRes = extractCountryOfOrigin(text);
   const batchRes = extractBatchNumber(text);
-  const nameRes = extractProductNameAndBrand(text);
+  const nameRes = extractProductNameAndBrand(text, sourceImageType);
   const uspRes = extractUnitSalePrice(text);
+  // The parser score is an upper bound, not a measured OCR probability.
+  // Never advertise a high-confidence identity from a weak or unanchored OCR line.
+  const evidenceLines = lines.filter(line => Number.isFinite(line?.confidence) && line.confidence >= 0);
+  if (evidenceLines.length) {
+    for (const field of [nameRes.productName, nameRes.brand, mfgRes]) {
+      if (!field.value) continue;
+      const pieces = String(field.originalValue || field.value).toLowerCase().split(/\n+/).map(part => part.trim()).filter(Boolean);
+      const matches = pieces.map(piece => evidenceLines.filter(line => {
+        const printed = String(line.text || '').toLowerCase().trim();
+        return printed && (printed.includes(piece) || (printed.length >= 4 && piece.includes(printed)));
+      }));
+      const cap = matches.some(group => !group.length) ? 0.69 : Math.min(...matches.map(group => Math.max(...group.map(line => Math.min(1, line.confidence / 100)))));
+      field.confidence = Math.min(field.confidence, cap);
+      field.manualVerificationRequired ||= field.confidence < 0.75;
+    }
+  }
+
 
   // Match genuine OCR bounding boxes against lines
   const mrpAmount = mrpRes.packageMRP ? mrpRes.packageMRP.replace(/[^0-9.]/g, '') : null;
@@ -1396,11 +1430,13 @@ export function parseRealImageDeclarations(rawText, imageMeta = {}) {
         (l) => {
           const lower = l.toLowerCase();
           const pName = (nameRes.productName.value || '').toLowerCase();
-          return lower === pName || (pName.length > 5 && lower.includes(pName.slice(0, 10)));
+          return lower === pName || (pName.length > 5 && lower.includes(pName.slice(0, 10))) || String(nameRes.productName.originalValue || '').toLowerCase().split(/\n+/).some(part => part.trim().length >= 3 && lower.includes(part.trim()));
         },
-        dimensions
+        dimensions, { multiLine: true }
       )
     : null;
+
+  const brandBbox = nameRes.brand.value ? resolveFieldBoundingBox(lines, l => l.toLowerCase().includes(nameRes.brand.value.toLowerCase()), dimensions) : null;
 
   const mfgBbox = mfgRes.value
     ? resolveFieldBoundingBox(
@@ -1569,8 +1605,8 @@ export function parseRealImageDeclarations(rawText, imageMeta = {}) {
     },
     brand: {
       ...nameRes.brand,
-      boundingBox: nameBbox,
-      imageRegion: nameBbox,
+      boundingBox: brandBbox,
+      imageRegion: brandBbox,
       sourceImageId,
       sourceImageType,
     },

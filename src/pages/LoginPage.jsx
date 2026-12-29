@@ -1,18 +1,17 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Eye, EyeOff, AlertCircle, Mail, Lock, User, ArrowRight, UserCheck, Sparkles } from 'lucide-react';
+import { Eye, EyeOff, AlertCircle, Mail, Lock, User, ArrowRight, Sparkles } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import { DEMO_USERS, ROLES } from '../services/auth/authService';
+import { ROLES } from '../services/auth/authService';
 import Button from '../components/ui/Button';
 import Logo from '../components/ui/Logo';
 import ThemeToggle from '../components/ui/ThemeToggle';
-import EphemeralStorageNotice from '../components/ui/EphemeralStorageNotice';
 import toast from 'react-hot-toast';
 
 export default function LoginPage() {
   const [mode, setMode] = useState('login'); // 'login' | 'register' | 'forgot'
   const [selectedRole, setSelectedRole] = useState(ROLES.INSPECTOR);
-  const [email, setEmail] = useState('inspector@netqcheck.gov.in');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [name, setName] = useState('');
   const [showPass, setShowPass] = useState(false);
@@ -24,7 +23,6 @@ export default function LoginPage() {
     loginDemo,
     register,
     demoAuthEnabled,
-    ephemeralStorage,
     backendReachable,
     authNotice,
     clearAuthNotice,
@@ -32,15 +30,11 @@ export default function LoginPage() {
   } = useAuth();
   const navigate = useNavigate();
 
-  const activeDemoUser = DEMO_USERS.find(u => u.role === selectedRole) || DEMO_USERS[0];
-
   const handleRoleChange = (role) => {
     setSelectedRole(role);
     setError('');
-    const matched = DEMO_USERS.find(u => u.role === role);
-    if (matched && mode === 'login') {
-      setEmail(matched.email);
-    }
+    setEmail('');
+    setPassword('');
   };
 
   const handleSubmit = async (e) => {
@@ -68,12 +62,11 @@ export default function LoginPage() {
   };
 
   const handleQuickLogin = async (role = selectedRole) => {
-    const matched = DEMO_USERS.find(u => u.role === role) || DEMO_USERS[0];
     setError('');
     setLoading(true);
     try {
-      const signedUser = await loginDemo(matched.role, true);
-      toast.success(`Signed in as ${signedUser.displayName} (${signedUser.role})!`);
+      const signedUser = await loginDemo(role, true);
+      toast.success(`Signed in as ${signedUser.role}!`);
       navigate('/dashboard');
     } catch (err) {
       setError(err.message || 'Demo authentication failed.');
@@ -112,58 +105,18 @@ export default function LoginPage() {
           </p>
         </div>
 
-        {/* Role Selector */}
         {mode === 'login' && (
-          <div className="mb-5 p-3.5 bg-[var(--bg-secondary)] border border-[var(--color-border)] rounded-lg">
-            <div className="flex items-center justify-between mb-2.5">
-              <span className="text-xs font-semibold text-[var(--text-primary)] flex items-center gap-1.5">
-                <UserCheck className="w-4 h-4 text-[#0F766E] dark:text-[#2DD4BF]" />
-                Role: <span className="text-[var(--text-primary)] font-bold">{selectedRole}</span>
-              </span>
-              <select
-                id="login-role-select"
-                value={selectedRole}
-                onChange={(e) => handleRoleChange(e.target.value)}
-                className="bg-[var(--bg-card)] border border-[var(--color-border)] text-[var(--text-primary)] text-xs font-semibold rounded-lg px-2.5 py-1 focus:outline-none focus:ring-2 focus:ring-[#0F766E] cursor-pointer"
-                title="Switch login version / role"
-              >
-                <option value={ROLES.INSPECTOR}>INSPECTOR</option>
-                <option value={ROLES.SUPERVISOR}>SUPERVISOR</option>
-                <option value={ROLES.ADMIN}>ADMIN</option>
-              </select>
-            </div>
-
-            <div className="grid grid-cols-3 gap-1.5">
-              {DEMO_USERS.map((demo) => {
-                const isSelected = selectedRole === demo.role;
-                return (
-                  <button
-                    key={demo.role}
-                    type="button"
-                    id={`role-chip-${demo.role.toLowerCase()}`}
-                    onClick={() => handleRoleChange(demo.role)}
-                    className={`py-1.5 px-1 sm:px-2 rounded-lg text-[10px] sm:text-xs font-medium transition-colors text-center border ${
-                      isSelected
-                        ? 'bg-[#0F766E] text-white border-[#0F766E] font-semibold'
-                        : 'bg-[var(--bg-card)] text-[var(--text-secondary)] border-[var(--color-border)] hover:text-[var(--text-primary)] hover:border-[#0F766E]/50'
-                    }`}
-                  >
-                    {demo.role}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="mt-2.5 pt-2 border-t border-[var(--color-border)] text-[11px] text-[var(--text-secondary)] flex items-center justify-between gap-2">
-              <span className="truncate">
-                User: <strong className="text-[var(--text-primary)]">{activeDemoUser.displayName}</strong>
-              </span>
-              <span className="text-[var(--text-secondary)] text-[10px] truncate">{activeDemoUser.designation}</span>
-            </div>
+          <div className="mb-5 grid grid-cols-2 gap-2" aria-label="Choose login portal">
+            {[ROLES.INSPECTOR, ROLES.ADMIN].map(role => (
+              <button key={role} type="button" id={`role-chip-${role.toLowerCase()}`}
+                aria-pressed={selectedRole === role}
+                onClick={() => handleRoleChange(role)}
+                className={`rounded-lg border px-3 py-2.5 text-sm font-semibold transition-colors ${selectedRole === role ? 'bg-[#0F766E] border-[#0F766E] text-white' : 'bg-[var(--bg-card)] text-[var(--text-secondary)] border-[var(--color-border)] hover:border-[#0F766E]/50'}`}>
+                {role === ROLES.INSPECTOR ? 'Inspector' : 'Admin'}
+              </button>
+            ))}
           </div>
         )}
-
-        {ephemeralStorage && <EphemeralStorageNotice />}
 
         {(error || authNotice) && (
           <div className="flex items-start gap-2 p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/60 rounded-lg text-sm text-red-700 dark:text-red-300 mb-4">
@@ -284,7 +237,7 @@ export default function LoginPage() {
             className="w-full mt-3 py-2.5 px-3 text-xs font-medium text-[var(--text-primary)] bg-[var(--bg-elevated)] border border-[var(--color-border)] rounded-lg hover:border-[#0F766E]/50 transition-colors flex items-center justify-center gap-1.5"
           >
             <Sparkles className="w-3.5 h-3.5 text-[#0F766E] dark:text-[#2DD4BF]" />
-            1-Click Demo Sign In ({activeDemoUser.displayName} — {selectedRole})
+            Demo Sign In ({selectedRole})
           </button>
         )}
 

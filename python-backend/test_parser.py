@@ -186,6 +186,35 @@ class TestPythonDeclarationParser(unittest.TestCase):
         bad = self.client.post("/ocr/parse", json={}, headers=self.auth_headers)
         self.assertEqual(bad.status_code, 400)
 
+    def test_identity_evidence_rejects_non_product_text(self):
+        raw = "giotelN kote in dal, egg, wheat, milk\n1, at, 12%, Patanjali Foods Limited"
+        result = parse_ocr_declarations(raw, source_image_type="Back Label")
+        self.assertIsNone(result["productName"]["value"])
+        self.assertIsNone(result["brand"]["value"])
+        self.assertEqual(result["manufacturer"]["value"], "Patanjali Foods Limited")
+        self.assertTrue(result["manufacturer"]["manualVerificationRequired"])
+        result = parse_ocr_declarations("NUTRELA\nSOYAIGHUNKS\nAlso available\nMini Chunks")
+        self.assertEqual(result["productName"]["value"], "NUTRELA SOYA Chunks")
+        self.assertTrue(result["productName"]["manualVerificationRequired"])
+        result = parse_ocr_declarations("Brand: VoltEdge\nProduct Name: Electric Kettle 1.5L", source_image_type="Back Label")
+        self.assertEqual(result["brand"]["value"], "VoltEdge")
+        self.assertEqual(result["productName"]["value"], "Electric Kettle 1.5L")
+        result = parse_ocr_declarations("Tata Iodised Salt", lines=[{"text": "Tata Iodised Salt", "confidence": .42}])
+        self.assertLessEqual(result["productName"]["confidence"], .42)
+        self.assertTrue(result["productName"]["manualVerificationRequired"])
+
+    def test_secondary_price_and_front_identity_priority(self):
+        from parser.field_extractors import extract_mrp
+        raw = "MRP; USP: oe\npi oe Gacrs. 0. 28-8)\nRs 55. 00(Rs. 0.289)"
+        self.assertEqual(extract_mrp(raw)["packageMRP"], "₹55.00")
+        front = parse_ocr_declarations("Nutrela\nSOYAIGHUNKS", source_image_type="Front Label")
+        back = parse_ocr_declarations("Nutrela Granules", source_image_type="Back Label")
+        front["productName"]["confidence"] = .58
+        back["productName"]["confidence"] = .72
+        fused = fuse_multi_image_declarations([front, back])
+        self.assertEqual(fused["unifiedData"]["productName"]["value"], "Nutrela SOYA Chunks")
+        self.assertTrue(fused["unifiedData"]["productName"]["manualVerificationRequired"])
+
     def test_malformed_numeric_ocr_punctuation_never_throws_500(self):
         malformed_samples = [
             "M.R.P.: Rs. ,\nNet Qty: .. g\nRs. ,55",

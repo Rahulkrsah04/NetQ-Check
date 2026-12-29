@@ -79,7 +79,7 @@ def _finalize_standard_field(
         )
 
     bbox, line_conf = resolve_field_evidence(lines, bbox_matcher, multi_line=multi_line_bbox)
-    eff_conf = round(min(conf, line_conf), 4) if line_conf is not None else conf
+    eff_conf = round(min(conf, line_conf), 4) if line_conf is not None else (min(conf, .69) if lines and field_key in {"productName", "brand", "manufacturer"} else conf)
     quality = assess_declaration_value_quality(field_key, val, eff_conf)
     if not quality["isValid"]:
         return build_declaration_record(
@@ -127,7 +127,7 @@ def parse_ocr_declarations(
     """
     text = raw_text if isinstance(raw_text, str) else ""
 
-    name_res = extract_product_name_and_brand(text)
+    name_res = extract_product_name_and_brand(text, source_image_type)
     qty_res = extract_net_quantity(text)
     mrp_res = extract_mrp(text)
     mfg_res = extract_manufacturer(text)
@@ -139,11 +139,13 @@ def parse_ocr_declarations(
 
     # Product Name & Brand
     prod_val = name_res["productName"].get("value")
+    prod_pieces = [part.strip().lower() for part in (name_res["productName"].get("originalValue") or prod_val or "").splitlines() if part.strip()]
     prod_field = _finalize_standard_field(
         field_key="productName",
         extracted=name_res["productName"],
         lines=lines,
-        bbox_matcher=prod_val or "",
+        bbox_matcher=lambda line: any(part in line.lower() for part in prod_pieces),
+        multi_line_bbox=True,
         source_image_id=source_image_id,
         source_image_type=source_image_type,
         not_detected_remark="Product name not detected clearly",
