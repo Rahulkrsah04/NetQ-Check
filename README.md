@@ -152,7 +152,7 @@ The repository provides a single multi-stage [Dockerfile](Dockerfile) that build
 
 - **Official Live Deployment:** [https://netq-check.onrender.com/](https://netq-check.onrender.com/) (GitHub Pages at `https://rahulkrsah04.github.io/NetQ-Check/` serves only a lightweight redirect notice forwarding to Render).
 - **Free Plan (`$0/month`):** Deploy directly from `Dockerfile` on branch `deploy/render-production` (`--workers 1 --threads 2`, `OMP_THREAD_LIMIT=1`). Free web services spin down after inactivity and use ephemeral local storage (SQLite DB and uploaded images reset on container sleep or redeploy).
-- **Free-only Blueprint:** `render.yaml` uses `plan: free`, no disk or paid database, and marks storage as ephemeral. Accounts, sessions, inspections, audit records and images can be lost on an idle shutdown, restart or deploy. Export reports before leaving; use the live site for demonstration, not authoritative archival records. A long-term deployment requires separately configured durable storage. The free configuration keeps the generated signing secret beside the database so old sessions are invalidated when the instance data is lost.
+- **Free-only Blueprint:** `render.yaml` uses `plan: free`, no disk or paid database, and marks storage as ephemeral. Accounts, sessions, inspections, audit records and images can be lost on an idle shutdown, restart or deploy. The temporary storage notice is available in Settings. Export reports before leaving; use the live site for demonstration, not authoritative archival records. A long-term deployment requires separately configured durable storage. The free configuration keeps the generated signing secret beside the database so old sessions are invalidated when the instance data is lost.
 
 ---
 

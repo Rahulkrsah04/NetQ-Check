@@ -186,6 +186,23 @@ class TestPythonDeclarationParser(unittest.TestCase):
         bad = self.client.post("/ocr/parse", json={}, headers=self.auth_headers)
         self.assertEqual(bad.status_code, 400)
 
+    def test_identity_evidence_rejects_non_product_text(self):
+        raw = "giotelN kote in dal, egg, wheat, milk\n1, at, 12%, Patanjali Foods Limited"
+        result = parse_ocr_declarations(raw, source_image_type="Back Label")
+        self.assertIsNone(result["productName"]["value"])
+        self.assertIsNone(result["brand"]["value"])
+        self.assertEqual(result["manufacturer"]["value"], "Patanjali Foods Limited")
+        self.assertTrue(result["manufacturer"]["manualVerificationRequired"])
+        result = parse_ocr_declarations("NUTRELA\nSOYAIGHUNKS\nAlso available\nMini Chunks")
+        self.assertEqual(result["productName"]["value"], "NUTRELA SOYA Chunks")
+        self.assertTrue(result["productName"]["manualVerificationRequired"])
+        result = parse_ocr_declarations("Brand: VoltEdge\nProduct Name: Electric Kettle 1.5L", source_image_type="Back Label")
+        self.assertEqual(result["brand"]["value"], "VoltEdge")
+        self.assertEqual(result["productName"]["value"], "Electric Kettle 1.5L")
+        result = parse_ocr_declarations("Tata Iodised Salt", lines=[{"text": "Tata Iodised Salt", "confidence": .42}])
+        self.assertLessEqual(result["productName"]["confidence"], .42)
+        self.assertTrue(result["productName"]["manualVerificationRequired"])
+
     def test_malformed_numeric_ocr_punctuation_never_throws_500(self):
         malformed_samples = [
             "M.R.P.: Rs. ,\nNet Qty: .. g\nRs. ,55",

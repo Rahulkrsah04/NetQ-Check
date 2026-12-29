@@ -239,7 +239,7 @@ export default function ProductDetails() {
                       </div>
 
                       <div className="text-xs text-[var(--text-secondary)] flex items-center gap-3 flex-wrap">
-                        <span>Inspector: <strong className="text-[var(--text-primary)]">{scan.userName || 'Raj Kumar'}</strong></span>
+                        <span>Inspector: <strong className="text-[var(--text-primary)]">{scan.userName || 'Not recorded'}</strong></span>
                         <span>Date: <strong className="text-[var(--text-primary)]">{format(new Date(scan.createdAt), 'dd MMM yyyy, HH:mm')}</strong></span>
                         <span>Ruleset: <code className="text-[var(--text-primary)] bg-[var(--bg-elevated)] px-1.5 py-0.5 rounded">{scan.ruleSetVersion || 'PC_RULES_2011_V1'}</code></span>
                       </div>

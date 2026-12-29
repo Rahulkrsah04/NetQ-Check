@@ -135,11 +135,11 @@ export async function runPhase7B3_4_15Tests() {
     assert.strictEqual(corrected.overallStatus, 'COMPLIANT');
   });
 
-  await runTest('7. Existing productName and brand ("Lhe") review behaviour remains intact', () => {
+  await runTest('7. Corrupted productName and arbitrary first-token brand ("Lhe") remain undetected', () => {
     const parsed = extractProductNameAndBrand('Lhe 2S Jam Fresh, Golden Yellow Turmeric Powder Irie PR aes');
-    assert.strictEqual(parsed.productName.manualVerificationRequired, true);
-    assert.strictEqual(parsed.brand.value, 'Lhe');
-    assert.strictEqual(parsed.brand.manualVerificationRequired, true);
+    assert.strictEqual(parsed.productName.value, null);
+    assert.strictEqual(parsed.brand.value, null);
+    assert.strictEqual(parsed.brand.confidence, 0);
   });
 
   console.log(`Phase 7B.3.4.15 Results: ${passed}/${passed + failed} Passed`);

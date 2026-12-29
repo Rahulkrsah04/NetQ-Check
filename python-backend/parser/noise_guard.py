@@ -57,6 +57,21 @@ PRODUCT_RECOGNIZED_BRAND_CHECK_RE = re.compile(
 )
 
 
+IDENTITY_SECTION_RE = re.compile(
+    r"\b(?:allergen(?:s|\s+information)?|may\s+contain|traces\s+of|ingredients?|nutrition(?:al)?\s+(?:facts|information|values)|protein\s+content|comparative\s+chart|per\s+serv(?:e|ing)|servings?\s+per|also\s+available|consumer\s+care|customer\s+care|manufactured\s+by|marketed\s+by|packed\s+by|factory\s+address|identification\s+of\s+packaging|unit\s+code|lot\s+no|fssai|license\s+no|store\s+in|keep\s+away|directions\s+for\s+use|www\.|pvt\.?\s*ltd\.?|private\s+limited|limited|llp|industries)\b",
+    re.IGNORECASE,
+)
+IDENTITY_FOOD_RE = re.compile(r"\b(?:dal|eggs?|wheat|milk|soy|soya|peanuts?|nuts?|gluten|fish|sesame|rice|sugar|salt)\b", re.IGNORECASE)
+
+def is_non_product_identity_line(value: str) -> bool:
+    """Reject nutrition/ingredient lists, legal entities and other non-identity OCR."""
+    text = str(value or "").strip()
+    if IDENTITY_SECTION_RE.search(text) or re.search(r"\b(?:get|free|extra|save|offer)\b.*\d+|\d+\s*(?:g|kg|ml|l|%)\s*(?:extra|free|off|protein)\b", text, re.IGNORECASE):
+        return True
+    if re.search(r"@|https?://|\b\d{5,}\b", text):
+        return True
+    return len(IDENTITY_FOOD_RE.findall(text)) >= 2 and bool(re.search(r"[,;]|\b(?:in|contains?|with|traces)\s+(?:dal|eggs?|wheat|milk|soy|peanuts?|nuts?|gluten|fish|sesame)\b", text, re.IGNORECASE))
+
 def has_suspicious_clipped_onset(token: str) -> bool:
     """
     Detect left-clipped OCR fragments (e.g. 'LDEN' from 'GOLDEN') that begin with
@@ -266,6 +281,8 @@ def assess_declaration_value_quality(
         return {"isValid": False, "needsReview": False, "reason": "excessive_symbol_tokens"}
 
     if field_key == "brand":
+        if is_non_product_identity_line(text):
+            return {"isValid": False, "needsReview": False, "reason": "non_identity_label_text"}
         if re.search(r"[:;!?]$", text):
             return {"isValid": False, "needsReview": False, "reason": "trailing_punctuation_fragment"}
         if VALID_SHORT_BRAND_RE.match(text):
@@ -277,6 +294,8 @@ def assess_declaration_value_quality(
         return {"isValid": True, "needsReview": conf < 0.75, "reason": None}
 
     if field_key == "productName":
+        if is_non_product_identity_line(text):
+            return {"isValid": False, "needsReview": False, "reason": "non_identity_label_text"}
         if alpha_count < 3:
             return {"isValid": False, "needsReview": False, "reason": "insufficient_alphabetic_content"}
         short_frags = [t for t in tokens if len(re.sub(r"[^a-zA-Z]", "", t)) <= 2]

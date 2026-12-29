@@ -11,13 +11,14 @@ from typing import Any, Dict, List, Optional
 from .noise_guard import (
     assess_declaration_value_quality,
     has_suspicious_clipped_onset,
+    is_non_product_identity_line,
     is_non_price_identifier,
     safe_contextual_clean,
     safe_parse_float,
 )
 
 COMMODITY_KEYWORD_RE = re.compile(
-    r"\b(?:salt|oil|rice|atta|flour|butter|soap|cream|powder|biscuits|tea|coffee|milk|water|sugar|dal|masala|jeera|turmeric|soya|chunks|juice|shampoo|toothpaste|detergent|iodised|evaporated|refined|commodity)\b",
+    r"\b(?:salt|oil|rice|atta|flour|butter|soap|cream|powder|biscuits|tea|coffee|milk|water|sugar|dal|masala|jeera|turmeric|soya|chunks|juice|shampoo|toothpaste|detergent|iodised|evaporated|refined|commodity|kettle|toaster|mixer|charger|cable|bulb|speaker|bottle|container)\b",
     re.IGNORECASE,
 )
 
@@ -416,6 +417,11 @@ def extract_net_quantity(text: str) -> Dict[str, Any]:
     }
 
 
+MANUFACTURER_ADDRESS_RE = re.compile(r"\b(?:\d{3}\s?\d{3}|road|rd\.?|street|plot|sector|floor|block|estate|chambers|industrial|point|marg|nagar|district|dist\.?|village|p\.?o\.?|pin|mumbai|delhi|indore|bengal|pradesh|maharashtra|bangalore|bengaluru|kolkata|chennai|hyderabad|pune|manesar|rajkot|gujarat)\b", re.IGNORECASE)
+
+def _clean_manufacturer_lead(text: str) -> str:
+    return re.sub(r"^(?:(?:[\d.]+\s*%?|at|of|in|[a-z])\s*[,;|]\s*)+", "", text, flags=re.IGNORECASE).strip()
+
 def extract_manufacturer(text: str) -> Dict[str, Any]:
     """Extract Manufacturer / Packer / Importer details with stop-line and suffix support."""
     if not text or not isinstance(text, str):
@@ -441,28 +447,28 @@ def extract_manufacturer(text: str) -> Dict[str, Any]:
         kept_lines = []
         for ln in [x.strip() for x in raw_block.split("\n") if x.strip()]:
             norm_ln = re.sub(r"^[^a-zA-Z0-9]+", "", ln).strip()
-            if stop_line_re.match(norm_ln):
+            if stop_line_re.match(norm_ln) or re.match(r"^(?:ingredients|nutrition|allergen|comparative\s+chart|protein\s+content|serving)\b", norm_ln, re.IGNORECASE):
                 break
             cleaned_ln = re.sub(r"\s*[|~]+\s*$", "", norm_ln).rstrip(",").strip()
             if cleaned_ln:
                 kept_lines.append(cleaned_ln)
 
-        raw_val = re.sub(r"^[:\-,\s]+", "", re.sub(r"\s+", " ", ", ".join(kept_lines))).strip()
+        raw_val = _clean_manufacturer_lead(re.sub(r"^[:\-,\s]+", "", re.sub(r"\s+", " ", ", ".join(kept_lines))).strip())
         if len(raw_val) > 4 and not raw_val.isdigit() and re.search(r"[a-zA-Z]{3,}", raw_val):
             has_pin = 1 if re.search(r"\b\d{3}\s?\d{3}\b", raw_val) else 0
             has_org = 1 if re.search(r"\b(?:ltd|limited|pvt|private|inc|corp|agro|foods|chemicals|consumer|products|industries|india)\b", raw_val, re.IGNORECASE) else 0
             score = has_pin * 30 + has_org * 20 + min(len(raw_val), 120)
             candidates.append(
-                {"value": raw_val, "originalValue": match.group(0).strip(), "confidence": 0.90, "score": score}
+                {"value": raw_val, "originalValue": match.group(0).strip(), "confidence": 0.90 if MANUFACTURER_ADDRESS_RE.search(raw_val) else 0.70, "manualVerificationRequired": not bool(MANUFACTURER_ADDRESS_RE.search(raw_val)), "score": score}
             )
 
     if candidates:
         candidates.sort(key=lambda c: c["score"], reverse=True)
         best = candidates[0]
-        return {"value": best["value"], "originalValue": best["originalValue"], "confidence": best["confidence"]}
+        return {"value": best["value"], "originalValue": best["originalValue"], "confidence": best["confidence"], "manualVerificationRequired": best["manualVerificationRequired"]}
 
     suffix_re = re.compile(
-        r"\b([A-Z0-9&][A-Za-z0-9&.,'\-\s]{1,60}?\b(?:Pvt\.?\s*Ltd\.?|Private\s*Limited|Limited|Ltd\.?|LLP|Industries))\b",
+        r"\b([A-Z0-9&][A-Za-z0-9&.,'\-\s]{1,60}?\b(?:Pvt\.?\s*Ltd\.?|Private\s*Limited|Limited|Ltd\.?|LLP|Industries(?:\s+Ltd\.?)?))(?=\s|[,;:]|$)",
         re.IGNORECASE,
     )
     non_company_re = re.compile(
@@ -481,9 +487,12 @@ def extract_manufacturer(text: str) -> Dict[str, Any]:
             continue
         cm = suffix_re.search(line)
         if cm and cm.group(1):
-            comp_name = cm.group(1).strip()
+            comp_name = _clean_manufacturer_lead(cm.group(1).strip())
             if len(comp_name) >= 4 and re.search(r"[a-zA-Z]{3,}", comp_name):
-                full_val = re.sub(r"^[:\-,\s]+", "", line).strip()
+                full_val = _clean_manufacturer_lead(re.sub(r"^[:\-,\s]+", "", line).strip())
+                match_index = full_val.lower().find(comp_name.lower())
+                suffix = full_val[match_index + len(comp_name):].lstrip(" ,;:") if match_index >= 0 else ""
+                full_val = comp_name + (", " + suffix if suffix and MANUFACTURER_ADDRESS_RE.search(suffix) and not non_company_re.search(suffix) else "")
                 norm_full = re.sub(r"[,.;\s]+$", "", full_val)
                 norm_comp = re.sub(r"[,.;\s]+$", "", comp_name)
                 parts = [full_val.rstrip(",")]
@@ -494,7 +503,7 @@ def extract_manufacturer(text: str) -> Dict[str, Any]:
                             continue
                         if "[" in nxt or len(re.findall(r"[a-zA-Z]{3,}", nxt)) < 1 or (j == i + 1 and not address_hint_re.search(nxt) and re.search(r"^\W*\w{1,4}\s+\d+$", nxt)):
                             continue
-                        if j == i + 1 or address_hint_re.search(nxt):
+                        if address_hint_re.search(nxt) or MANUFACTURER_ADDRESS_RE.search(nxt):
                             parts.append(nxt)
                             if len(parts) >= 3:
                                 break
@@ -504,12 +513,12 @@ def extract_manufacturer(text: str) -> Dict[str, Any]:
                 has_pin = 1 if re.search(r"\b\d{6}\b", joined_val) else 0
                 has_addr = 1 if address_hint_re.search(joined_val) else 0
                 sc = has_pin * 40 + has_addr * 20 + min(len(joined_val), 100)
-                suffix_candidates.append({"value": joined_val, "originalValue": joined_val, "confidence": 0.88, "score": sc})
+                suffix_candidates.append({"value": joined_val, "originalValue": line, "confidence": 0.88 if MANUFACTURER_ADDRESS_RE.search(joined_val) else 0.70, "manualVerificationRequired": True, "score": sc})
 
     if suffix_candidates:
         suffix_candidates.sort(key=lambda c: c["score"], reverse=True)
         best_s = suffix_candidates[0]
-        return {"value": best_s["value"], "originalValue": best_s["originalValue"], "confidence": best_s["confidence"]}
+        return {"value": best_s["value"], "originalValue": best_s["originalValue"], "confidence": best_s["confidence"], "manualVerificationRequired": True}
 
     return {"value": None, "originalValue": None, "confidence": 0.0}
 
@@ -750,7 +759,7 @@ def extract_unit_sale_price(text: str) -> Dict[str, Any]:
     return {"value": None, "originalValue": None, "confidence": 0.0}
 
 
-def extract_product_name_and_brand(text: str) -> Dict[str, Dict[str, Any]]:
+def extract_product_name_and_brand(text: str, image_type: str = "Front Label") -> Dict[str, Dict[str, Any]]:
     """Extract Product Name and Brand with noise filtering and manual-review propagation."""
     if not text or not isinstance(text, str):
         return {
@@ -759,7 +768,7 @@ def extract_product_name_and_brand(text: str) -> Dict[str, Dict[str, Any]]:
         }
 
     def is_noise_line(line: str) -> bool:
-        if not line or len(line) < 3:
+        if not line or len(line) < 3 or is_non_product_identity_line(line):
             return True
         if re.match(r"^\d{1,2}[:.]\d{2}\b", line):
             return True
@@ -824,30 +833,63 @@ def extract_product_name_and_brand(text: str) -> Dict[str, Dict[str, Any]]:
             return True
         return False
 
-    def clean_title(s: str) -> str:
-        return re.sub(r"\s+", " ", s.replace("lodised", "Iodised")).strip()
+    def clean_title(value: str) -> str:
+        value = re.sub(r"\b(soya|soy)\s*[iIl]?([cg])hunks\b", r"\1 Chunks", value, flags=re.IGNORECASE)
+        return re.sub(r"\s+", " ", re.sub(r"[’‘®™©]+$", "", value.replace("lodised", "Iodised"))).strip()
+
+    is_front = "front" in image_type.lower()
+    identity_commodity = re.compile(r"\b(?:salt|oil|rice|atta|flour|butter|soap|cream|powder|biscuits|tea|coffee|milk|water|sugar|dal|masala|juice|shampoo|toothpaste|detergent|iodised|evaporated|refined|soya|soy|chunks|granules|jeera|cumin|turmeric|haldi|coriander|spices?|chilli|chilly|besan|ghee|paneer|curd|cheese|noodles|ketchup|sauce|pickle|honey|oats|muesli|cornflakes|vermicelli|sanitizer|cleaner|lotion|wash|paste|snacks?|pasta|chocolate|cookies?|wipes|batteries|pens?|pencils?|notebook|tissues|kettle|toaster|mixer|charger|cable|bulb|headphones|earphones|speaker|iron|fan|bottle|container|pressure cooker|towel|shoes|shirt|socks)\b", re.IGNORECASE)
+    def empty():
+        return {"value": None, "originalValue": None, "confidence": 0.0}
+    def make_brand(value, confidence, uncertain=False):
+        return {"value": value, "originalValue": value, "confidence": confidence,
+                "manualVerificationRequired": uncertain or confidence < .75} if value and assess_declaration_value_quality("brand", value, confidence)["isValid"] else empty()
 
     raw_lines = [ln.strip() for ln in text.split("\n") if ln.strip()]
+    ad_idx = next((i for i, line in enumerate(raw_lines) if re.search(r"\b(?:also\s+available|other\s+variants|try\s+our)\b", line, re.IGNORECASE)), len(raw_lines))
+    raw_lines = raw_lines[:ad_idx]
     candidates = []
+    explicit_brand = None
+    observed_brand = None
+    for idx, raw in enumerate(raw_lines):
+        explicit = re.match(r"^(?:product\s*name|name\s*of\s*(?:the\s*)?(?:product|commodity)|generic\s*name|commodity\s*name)\s*[:=-]\s*(.+)$", raw, re.IGNORECASE)
+        if explicit and assess_declaration_value_quality("productName", clean_title(explicit[1]), .90)["isValid"]:
+            candidates.append({"name":clean_title(explicit[1]),"original":explicit[1],"score":150,"confidence":.90,"explicit":True})
+        labelled_brand = re.match(r"^brand(?:\s*name)?\s*[:=-]\s*(.+)$", raw, re.IGNORECASE)
+        if labelled_brand and not is_non_product_identity_line(labelled_brand[1]):
+            explicit_brand = make_brand(clean_title(labelled_brand[1]), .88)
+        clean = clean_title(raw)
+        known = RECOGNIZED_BRAND_RE.fullmatch(clean)
+        if not known or is_non_product_identity_line(clean):
+            continue
+        observed_brand = observed_brand or make_brand(known[0], .88 if is_front else .70, not is_front)
+        nxt = clean_title(raw_lines[idx+1]) if idx+1 < len(raw_lines) else ""
+        if nxt and not is_noise_line(nxt) and identity_commodity.search(nxt) and len(nxt.split())<=6:
+            candidates.append({"name":f"{clean} {nxt}","original":f"{raw}\n{raw_lines[idx+1]}","score":125,"confidence":.88,
+                               "repaired":re.sub(r"\s+","",nxt.lower()) != re.sub(r"\s+","",raw_lines[idx+1].lower())})
 
     for raw_ln in raw_lines:
         im = re.search(
             r"\b([A-Z][a-zA-Z0-9&'.-]{1,18}(?:\s+[A-Z][a-zA-Z0-9&'.-]{1,18}){1,3})\s+(?:is\s+made\s+with|provides|contains|'s\s+recyclable)\b",
             raw_ln,
         )
-        if im and im.group(1) and not is_noise_line(im.group(1)):
+        if im and im.group(1) and not is_noise_line(im.group(1)) and (RECOGNIZED_BRAND_RE.search(im.group(1)) or identity_commodity.search(im.group(1))) and not is_non_product_identity_line(raw_ln):
             candidates.append({"name": clean_title(im.group(1)), "score": 88, "confidence": 0.85})
 
-    clean_lines = [ln for ln in raw_lines if not is_noise_line(ln)]
+    clean_lines = [ln for ln in raw_lines if not re.match(r"^(?:brand(?:\s*name)?|product\s*name|name\s*of\s*(?:the\s*)?(?:product|commodity)|generic\s*name|commodity\s*name)\s*[:=-]", ln, re.IGNORECASE) and not is_noise_line(clean_title(ln))]
     for idx, line in enumerate(clean_lines):
         cleaned = re.sub(r"[\s:;,\-•·]+$", "", clean_title(line)).strip()
         words = [w for w in cleaned.split() if w]
         if not words:
             continue
-        has_comm = 1 if COMMODITY_KEYWORD_RE.search(cleaned) else 0
+        has_comm = 1 if identity_commodity.search(cleaned) else 0
         if re.search(r"\b(?:is|are|was|with|that|owing|please|visit|scan)\b", cleaned, re.IGNORECASE) and len(words) > 5:
             continue
 
+        if len(words)>7 or (len(words)==1 and not has_comm):
+            continue
+        if len(words)>2 and re.search(r"\b(?:in|of|for|and)\b",cleaned,re.IGNORECASE) and re.search(r"[,;]",cleaned):
+            continue
         stray = sum(
             1
             for w in words
@@ -862,71 +904,27 @@ def extract_product_name_and_brand(text: str) -> Dict[str, Dict[str, Any]]:
             score -= 12
         if has_comm:
             score += 22
+        if RECOGNIZED_BRAND_RE.search(cleaned):
+            score += 28
 
         conf = 0.55 if (clipped_count > 0 or stray >= 2 or (len(words) == 1 and not has_comm)) else 0.80
-        candidates.append({"name": cleaned, "score": score, "confidence": conf})
+        candidates.append({"name": cleaned, "score": score, "confidence": conf, "original": line, "repaired":re.sub(r"\s+","",cleaned.lower())!=re.sub(r"\s+","",line.lower())})
 
-    if candidates:
-        candidates.sort(key=lambda c: c["score"], reverse=True)
-        best = candidates[0]
-        has_comm = bool(COMMODITY_KEYWORD_RE.search(best["name"]))
-        has_brand = bool(RECOGNIZED_BRAND_RE.search(best["name"]))
-        words = [w for w in best["name"].split() if w]
-        has_lowercase_words = any(re.search(r"[a-z]", w) for w in words)
-        is_title_case = (
-            2 <= len(words) <= 5
-            and has_lowercase_words
-            and all(
-                re.match(r"^(?:[A-Z][a-zA-Z0-9&'.-]{2,}|\d+(?:\.\d+)?(?:g|kg|ml|l))$", w, re.IGNORECASE)
-                for w in words
-            )
-        )
-
-        if has_comm or has_brand or (is_title_case and best["score"] >= 55):
-            name_check = assess_declaration_value_quality("productName", best["name"], best["confidence"])
-            if not name_check["isValid"]:
-                return {
-                    "productName": {
-                        "value": None,
-                        "originalValue": best["name"],
-                        "confidence": 0.0,
-                        "rejectedAsNoise": True,
-                        "rejectionReason": name_check["reason"],
-                    },
-                    "brand": {"value": None, "originalValue": None, "confidence": 0.0},
-                }
-
-            brand_m = RECOGNIZED_BRAND_RE.search(best["name"])
-            lead_tok = re.sub(r"[,:;!?]+$", "", best["name"].split()[0]) if best["name"].split() else ""
-            cand_brand = brand_m.group(0) if brand_m else lead_tok
-            brand_conf = round(min(0.80, best["confidence"] - 0.05), 2)
-            brand_check = assess_declaration_value_quality("brand", cand_brand, brand_conf)
-            brand_needs_review = bool(brand_check["needsReview"] or (name_check["needsReview"] and not brand_m))
-
-            prod_obj: Dict[str, Any] = {
-                "value": best["name"],
-                "originalValue": best["name"],
-                "confidence": best["confidence"],
-                "manualVerificationRequired": bool(name_check["needsReview"] or best["confidence"] < 0.85),
-            }
-            if brand_check["isValid"]:
-                brand_obj: Dict[str, Any] = {
-                    "value": cand_brand,
-                    "originalValue": cand_brand,
-                    "confidence": brand_conf,
-                    "manualVerificationRequired": bool(brand_needs_review or brand_conf < 0.80),
-                }
-            else:
-                brand_obj = {
-                    "value": None,
-                    "originalValue": cand_brand,
-                    "confidence": 0.0,
-                    "rejectedAsNoise": True,
-                    "rejectionReason": brand_check["reason"],
-                }
-            return {"productName": prod_obj, "brand": brand_obj}
-
-    return {
-        "productName": {"value": None, "originalValue": None, "confidence": 0.0},
-        "brand": {"value": None, "originalValue": None, "confidence": 0.0},
-    }
+    for best in sorted(candidates,key=lambda candidate: candidate["score"],reverse=True):
+        has_comm = bool(identity_commodity.search(best["name"]))
+        brand_match = RECOGNIZED_BRAND_RE.search(best["name"])
+        words = best["name"].split()
+        is_title_case = 2 <= len(words) <= 6 and all(re.match(r"^[A-Z][a-zA-Z0-9&'.-]{2,}$", w) or re.fullmatch(r"\d+(?:\.\d+)?(?:g|kg|ml|l)", w, re.IGNORECASE) for w in words)
+        if not (best.get("explicit") or has_comm or (is_front and is_title_case and best["score"]>=70)):
+            continue
+        conf = best["confidence"]
+        if best.get("repaired") or (not best.get("explicit") and not brand_match and not (is_front and has_comm and is_title_case)):
+            conf = min(conf,.69)
+        name_check = assess_declaration_value_quality("productName", best["name"], conf)
+        if not name_check["isValid"]:
+            continue
+        brand = explicit_brand if explicit_brand and explicit_brand.get("value") else (make_brand(brand_match[0], .85 if is_front else .70, not is_front) if brand_match else observed_brand or empty())
+        return {"productName":{"value":best["name"],"originalValue":best.get("original") or best["name"],"confidence":conf,
+                 "manualVerificationRequired":bool(best.get("repaired") or (not best.get("explicit") and not is_front) or name_check["needsReview"] or conf<.75)},
+                "brand":brand}
+    return {"productName":empty(),"brand":explicit_brand if explicit_brand and explicit_brand.get("value") else observed_brand or empty()}

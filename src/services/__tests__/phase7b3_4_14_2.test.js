@@ -57,15 +57,11 @@ export async function runPhase7B3_4_14_2Tests() {
     assert.strictEqual(res.overallStatus, 'NEEDS_REVIEW');
   });
 
-  await runTest('2. Everest "Lhe" regression: derived brand inherits manualVerificationRequired: true and stays flagged', () => {
+  await runTest('2. Everest "Lhe" regression: rejects corrupted product text and invented brand', () => {
     const parsed = extractProductNameAndBrand('Lhe 2S Jam Fresh, Golden Yellow Turmeric Powder Irie PR aes');
-    assert.strictEqual(parsed.productName.manualVerificationRequired, true);
-    assert.strictEqual(parsed.brand.value, 'Lhe');
-    assert.strictEqual(parsed.brand.confidence, 0.75);
-    assert.strictEqual(parsed.brand.manualVerificationRequired, true);
-
-    const norm = normalizeExtractedData({ brand: parsed.brand });
-    assert.strictEqual(norm.brand.manualVerificationRequired, true);
+    assert.strictEqual(parsed.productName.value, null);
+    assert.strictEqual(parsed.brand.value, null);
+    assert.strictEqual(parsed.brand.confidence, 0);
   });
 
   await runTest('3. normalizeExtractedData preserves all five metadata fields', () => {

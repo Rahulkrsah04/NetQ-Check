@@ -8,7 +8,6 @@ import Logo from '../components/ui/Logo';
 import ThemeToggle from '../components/ui/ThemeToggle';
 import toast from 'react-hot-toast';
 import ErrorBoundary from '../components/error/ErrorBoundary';
-import EphemeralStorageNotice from '../components/ui/EphemeralStorageNotice';
 
 export function PublicLayout() {
   return (
@@ -54,7 +53,7 @@ export function PublicLayout() {
 }
 
 export function DashboardLayout() {
-  const { user, loading, ephemeralStorage } = useAuth();
+  const { user, loading } = useAuth();
   const [mobileOpen, setMobileOpen] = useState(false);
 
   if (loading) {
@@ -79,7 +78,6 @@ export function DashboardLayout() {
       <div className="flex-1 lg:ml-64 min-w-0">
         <DashboardTopbar onOpenMobile={() => setMobileOpen(true)} />
         <main className="p-4 sm:p-6 page-enter">
-          {ephemeralStorage && <EphemeralStorageNotice />}
           <ErrorBoundary name="DashboardContentBoundary" title="Inspection Workspace Encountered an Issue">
             <Suspense fallback={<DashboardLoadingSkeleton />}>
               <Outlet />

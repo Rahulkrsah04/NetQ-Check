@@ -7,7 +7,7 @@ import { getUiPreferences, saveUiPreferences } from '../services/preferences/uiP
 import toast from 'react-hot-toast';
 
 export default function Settings() {
-  const { user, switchRole, checkRole, canSwitchRole, getPermittedTargetRoles, ROLES } = useAuth();
+  const { user, checkRole, ROLES, ephemeralStorage } = useAuth();
   const initialPrefs = getUiPreferences();
   const [ocrProvider, setOcrProvider] = useState(initialPrefs.defaultOcrEngine);
   const [notifications, setNotifications] = useState(initialPrefs.nonComplianceAlerts);
@@ -53,7 +53,7 @@ export default function Settings() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
               <label className="form-label">Full Name</label>
-              <input className="form-input text-xs" defaultValue={user?.displayName || 'Raj Kumar'} disabled />
+              <input className="form-input text-xs" defaultValue={user?.displayName || ''} disabled />
             </div>
             <div>
               <label className="form-label">Government Email</label>
@@ -81,50 +81,13 @@ export default function Settings() {
                   </span>
                 </div>
                 <p className="text-[11px] text-[var(--text-secondary)] mt-1 max-w-md">
-                  {canSwitchRole()
-                    ? 'Administrative privilege delegation & role test switcher (explicit confirmation required).'
-                    : 'Field Inspectors have fixed statutory authority. Privilege elevation is restricted; please sign in with Supervisor or Admin credentials.'}
+                  Your account role is assigned by the server. Sign in with an authorised Admin account for administrative functions.
                 </p>
               </div>
-
-              {canSwitchRole() ? (
-                <div className="flex items-center gap-2">
-                  <label htmlFor="settings-role-select" className="text-[11px] font-semibold text-[var(--text-secondary)]">
-                    Delegated Role:
-                  </label>
-                  <select
-                    id="settings-role-select"
-                    value={user?.role || ROLES.ADMIN}
-                    onChange={(e) => {
-                      const targetRole = e.target.value;
-                      if (targetRole !== user?.role) {
-                        const confirmed = window.confirm(
-                          `Confirm Role Delegation:\n\nAre you sure you want to switch your active session authority from ${user?.role} to ${targetRole}?\n\nIf you delegate to INSPECTOR, supervisory and audit privileges will be locked.`
-                        );
-                        if (confirmed) {
-                          switchRole(targetRole);
-                        }
-                      }
-                    }}
-                    className="form-input text-xs font-semibold text-[var(--text-primary)] bg-[var(--bg-main)] py-1.5 px-3 w-44 rounded-lg border-[var(--color-border)]"
-                  >
-                    {getPermittedTargetRoles().map((role) => (
-                      <option key={role} value={role}>
-                        {role === ROLES.ADMIN
-                          ? 'ADMIN (Full Access)'
-                          : role === ROLES.SUPERVISOR
-                          ? 'SUPERVISOR (Enforcement)'
-                          : 'INSPECTOR (Delegated)'}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              ) : (
-                <div className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[var(--bg-elevated)] text-[var(--text-secondary)] border border-[var(--color-border)] rounded-lg text-xs font-semibold select-none">
-                  <Shield className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
-                  <span>Privilege Elevation Locked</span>
-                </div>
-              )}
+              <div className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-[var(--bg-elevated)] text-[var(--text-secondary)] border border-[var(--color-border)] rounded-lg text-xs font-semibold">
+                <Shield className="w-3.5 h-3.5" />
+                <span>Server-verified role</span>
+              </div>
             </div>
 
             {/* Regulatory prototype boundary notice */}
@@ -204,6 +167,7 @@ export default function Settings() {
             <Shield className="w-4 h-4 text-[#0F766E] dark:text-[#2DD4BF]" />
             <h2 className="section-title text-sm">Database & Repository Architecture</h2>
           </div>
+          {ephemeralStorage && <p className="text-xs text-[var(--text-secondary)] mb-3">Storage: temporary on the free host. Accounts and records may reset after idle shutdown or redeploy; export reports before leaving.</p>}
           <div className="space-y-2 text-xs">
             <div className="flex justify-between py-2 border-b border-[var(--color-border)]">
               <span className="text-[var(--text-secondary)]">Repository Mode</span>
