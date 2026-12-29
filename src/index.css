@@ -218,13 +218,13 @@ h1, h2, h3, h4, h5, h6 {
     background-color: var(--bg-elevated);
     color: var(--text-secondary);
     border-color: var(--color-border);
-    @apply px-4 py-3 text-left text-xs font-semibold uppercase tracking-wider border-b;
+    @apply px-2.5 sm:px-3.5 py-2.5 text-left text-xs font-semibold uppercase tracking-wider border-b;
   }
 
   .data-table td {
     color: var(--text-primary);
     border-color: var(--color-border);
-    @apply px-4 py-3.5 text-sm border-b;
+    @apply px-2.5 sm:px-3.5 py-2.5 sm:py-3 text-sm border-b;
   }
 
   .data-table tbody tr:hover {

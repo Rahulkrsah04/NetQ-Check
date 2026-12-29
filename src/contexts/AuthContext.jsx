@@ -1,6 +1,7 @@
-import { createContext, useContext, useState, useEffect } from 'react';
+import { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import {
-  getCurrentUser,
+  AUTH_INVALIDATED_EVENT,
+  clearClientSession,
   fetchServerSession,
   loginUser,
   loginWithDemoRole,
@@ -14,55 +15,73 @@ import {
   DEMO_USERS,
   ROLES,
 } from '../services/auth/authService';
-import { recordAuditLog } from '../services/audit/auditService';
 import toast from 'react-hot-toast';
 
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
-  const [demoAuthEnabled, setDemoAuthEnabled] = useState(true);
+  const [demoAuthEnabled, setDemoAuthEnabled] = useState(false);
+  const [ephemeralStorage, setEphemeralStorage] = useState(false);
+  const [backendReachable, setBackendReachable] = useState(true);
+  const [authNotice, setAuthNotice] = useState(null);
   const [loading, setLoading] = useState(true);
 
-  useEffect(() => {
-    let active = true;
-    (async () => {
-      try {
-        const session = await fetchServerSession();
-        if (!active) return;
-        setDemoAuthEnabled(Boolean(session?.demoAuthEnabled));
-        if (session?.authenticated && session.user) {
-          setUser(session.user);
-        } else {
-          setUser(null);
-        }
-      } finally {
-        if (active) setLoading(false);
+  const refreshSession = useCallback(async () => {
+    try {
+      const session = await fetchServerSession();
+      setDemoAuthEnabled(Boolean(session?.demoAuthEnabled));
+      if (session?.backendReachable !== false) setEphemeralStorage(Boolean(session?.ephemeralStorage));
+      setBackendReachable(session?.backendReachable !== false);
+      if (session?.authenticated && session.user) {
+        setUser(session.user);
+        setAuthNotice(null);
+      } else {
+        setUser(null);
       }
-    })();
-    return () => {
-      active = false;
+      return session;
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    refreshSession();
+  }, [refreshSession]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined;
+    const handleInvalidated = (event) => {
+      const detail = event?.detail || {};
+      clearClientSession();
+      setUser(null);
+      setAuthNotice(detail.message || 'Your session has expired or requires sign-in. Please sign in again.');
     };
+    window.addEventListener(AUTH_INVALIDATED_EVENT, handleInvalidated);
+    return () => window.removeEventListener(AUTH_INVALIDATED_EVENT, handleInvalidated);
   }, []);
 
   const login = async (email, password, remember = true, roleOverride = null) => {
     const authenticated = await loginUser(email, password, remember, roleOverride);
     setUser(authenticated);
-    recordAuditLog('LOGIN', 'USER', authenticated.uid, { email: authenticated.email, role: authenticated.role }, authenticated);
+    setBackendReachable(true);
+    setAuthNotice(null);
     return authenticated;
   };
 
   const loginDemo = async (role = ROLES.INSPECTOR, remember = true) => {
     const authenticated = await loginWithDemoRole(role, remember);
     setUser(authenticated);
-    recordAuditLog('LOGIN', 'USER', authenticated.uid, { email: authenticated.email, role: authenticated.role, mode: 'demo' }, authenticated);
+    setBackendReachable(true);
+    setAuthNotice(null);
     return authenticated;
   };
 
   const register = async (email, password, name) => {
     const newUser = await registerInspectorUser(email, password, name, true);
     setUser(newUser);
-    recordAuditLog('REGISTER', 'USER', newUser.uid, { email: newUser.email, role: newUser.role }, newUser);
+    setBackendReachable(true);
+    setAuthNotice(null);
     return newUser;
   };
 
@@ -77,7 +96,6 @@ export function AuthProvider({ children }) {
     try {
       const updated = await switchServerRole(newRole);
       setUser(updated);
-      recordAuditLog('ROLE_SWITCHED', 'USER', user.uid, { previousRole: user.role, newRole }, updated);
       toast.success(`Active authority role switched to ${newRole}`);
       return true;
     } catch (err) {
@@ -87,10 +105,8 @@ export function AuthProvider({ children }) {
   };
 
   const logout = () => {
-    if (user) {
-      recordAuditLog('LOGOUT', 'USER', user.uid, { email: user.email }, user);
-    }
     logoutUser();
+    setAuthNotice(null);
     setUser(null);
   };
 
@@ -102,6 +118,11 @@ export function AuthProvider({ children }) {
         user,
         loading,
         demoAuthEnabled,
+        ephemeralStorage,
+        backendReachable,
+        authNotice,
+        clearAuthNotice: () => setAuthNotice(null),
+        refreshSession,
         login,
         loginDemo,
         register,
@@ -119,6 +140,7 @@ export function AuthProvider({ children }) {
   );
 }
 
+// eslint-disable-next-line react-refresh/only-export-components -- context hook and provider intentionally share the same module.
 export function useAuth() {
   const ctx = useContext(AuthContext);
   if (!ctx) throw new Error('useAuth must be used within AuthProvider');

@@ -54,7 +54,7 @@ export async function detectBarcodes(imageInput, imageId = 'IMG-01', options = {
           if (typeof createImageBitmap === 'function') {
             try {
               imageSource = await createImageBitmap(imageInput);
-            } catch (_) {}
+            } catch { /* best-effort cleanup; failure is non-fatal */ }
           }
 
           if (!imageSource && typeof Image !== 'undefined') {
@@ -71,7 +71,7 @@ export async function detectBarcodes(imageInput, imageId = 'IMG-01', options = {
           if (imageSource) {
             const detectedList = await detector.detect(imageSource);
             if (tempUrl) {
-              try { URL.revokeObjectURL(tempUrl); } catch (_) {}
+              try { URL.revokeObjectURL(tempUrl); } catch { /* best-effort cleanup; failure is non-fatal */ }
             }
 
             if (Array.isArray(detectedList) && detectedList.length > 0) {

@@ -13,6 +13,7 @@ import {
 import {
   createOcrVariantSession,
   evaluateOcrSharpenRetry,
+  validateOcrInputDimensions,
 } from '../imageProcessing/imagePreprocessor.js';
 
 const FULL_UPRIGHT_LABEL = [
@@ -220,6 +221,40 @@ export async function runPhase7B3_4_13Tests() {
       aborted = err?.name === 'AbortError';
     }
     assert.strictEqual(aborted, true);
+  });
+
+  await runTest('8. Tiny 2x36 strip is rejected before OCR execution while valid dimensions pass', async () => {
+    const tiny = validateOcrInputDimensions(2, 36);
+    assert.strictEqual(tiny.valid, false);
+    const valid = validateOcrInputDimensions(1350, 1800);
+    assert.strictEqual(valid.valid, true);
+
+    let recognizeCalled = false;
+    const res = await ocrService.extractText('data:image/png;base64,TINY2X36', false, {
+      _forceLoadable: true,
+      _createSession: () => ({
+        async getVariants() {
+          return {
+            isGenerated: true,
+            variants: { sharpenedColor: 'MOCK_TINY_2X36' },
+            dimensions: { width: 2, height: 36 },
+            originalDimensions: { width: 2, height: 36 },
+            appliedRotation: 0,
+          };
+        },
+        dispose() {},
+      }),
+      _worker: {
+        recognize: async () => {
+          recognizeCalled = true;
+          return { data: { text: '', confidence: 0, lines: [] } };
+        },
+        terminate: async () => {},
+      },
+    });
+
+    assert.strictEqual(recognizeCalled, false, 'Must skip worker.recognize() on 2x36 input');
+    assert.strictEqual(res.extractedData.productName.status, 'NOT_DETECTED');
   });
 
   console.log(`Phase 7B.3.4.13 Results: ${passed}/${passed + failed} Passed`);

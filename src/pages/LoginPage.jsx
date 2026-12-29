@@ -6,6 +6,7 @@ import { DEMO_USERS, ROLES } from '../services/auth/authService';
 import Button from '../components/ui/Button';
 import Logo from '../components/ui/Logo';
 import ThemeToggle from '../components/ui/ThemeToggle';
+import EphemeralStorageNotice from '../components/ui/EphemeralStorageNotice';
 import toast from 'react-hot-toast';
 
 export default function LoginPage() {
@@ -18,7 +19,17 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  const { login, loginDemo, register, demoAuthEnabled } = useAuth();
+  const {
+    login,
+    loginDemo,
+    register,
+    demoAuthEnabled,
+    ephemeralStorage,
+    backendReachable,
+    authNotice,
+    clearAuthNotice,
+    refreshSession,
+  } = useAuth();
   const navigate = useNavigate();
 
   const activeDemoUser = DEMO_USERS.find(u => u.role === selectedRole) || DEMO_USERS[0];
@@ -47,8 +58,7 @@ export default function LoginPage() {
         toast.success('Inspector account created successfully!');
         navigate('/dashboard');
       } else {
-        toast.success('Please contact your administrator to reset server credentials.');
-        setMode('login');
+        setError('Self-service email password reset is disabled in this environment (no SMTP email service configured). Please contact your System Administrator.');
       }
     } catch (err) {
       setError(err.message || 'An error occurred. Please try again.');
@@ -98,7 +108,7 @@ export default function LoginPage() {
               ? 'Sign in to continue to NetQ Check'
               : mode === 'register'
                 ? 'Fill in the details below to get started'
-                : "Enter your email and we'll send a reset link"}
+                : 'Self-service email reset is unavailable (no SMTP email server configured). Contact your System Administrator.'}
           </p>
         </div>
 
@@ -153,10 +163,25 @@ export default function LoginPage() {
           </div>
         )}
 
-        {error && (
-          <div className="flex items-center gap-2 p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/60 rounded-lg text-sm text-red-700 dark:text-red-300 mb-4">
-            <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 flex-shrink-0" />
-            <span>{error}</span>
+        {ephemeralStorage && <EphemeralStorageNotice />}
+
+        {(error || authNotice) && (
+          <div className="flex items-start gap-2 p-3 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800/60 rounded-lg text-sm text-red-700 dark:text-red-300 mb-4">
+            <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 flex-shrink-0 mt-0.5" />
+            <span>{error || authNotice}</span>
+          </div>
+        )}
+
+        {!backendReachable && (
+          <div className="flex items-center justify-between gap-2 p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-lg text-xs text-amber-800 dark:text-amber-200 mb-4">
+            <span>Backend server did not respond yet (it may be waking up).</span>
+            <button
+              type="button"
+              onClick={() => { clearAuthNotice?.(); refreshSession?.(); }}
+              className="font-semibold underline whitespace-nowrap"
+            >
+              Retry
+            </button>
           </div>
         )}
 
@@ -288,6 +313,8 @@ export default function LoginPage() {
             </>
           ) : (
             <button
+              type="button"
+              id="back-to-login-btn"
               onClick={() => { setMode('login'); setError(''); }}
               className="text-[#0F766E] dark:text-[#2DD4BF] font-medium hover:underline"
             >

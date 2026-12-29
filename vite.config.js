@@ -1,3 +1,5 @@
+import os from 'node:os'
+import path from 'node:path'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
@@ -10,6 +12,8 @@ const BACKEND_PROXY = {
 }
 
 export default defineConfig({
+  // Store Vite pre-bundle cache outside OneDrive-synced node_modules to prevent Windows EPERM locks on rmdir.
+  cacheDir: path.join(os.tmpdir(), 'netq-check-vite-cache'),
   plugins: [react()],
   base: './',
   build: {

@@ -97,6 +97,16 @@ export function getAllCategories() {
 export function detectCategoryFromText(rawText = '', productName = '') {
   const combined = `${productName} ${rawText}`.toLowerCase();
 
+  // Prioritize explicit imported commodity indicators under LM (PC) Rules Rule 6(2)
+  // before product-type keywords (e.g., an imported electric kettle must be classified IMPORTED).
+  if (
+    /\b(?:country\s*of\s*origin|imported\s*(?:&|and)\s*marketed\s*by|imported\s*by|month\s*(?:&|and)\s*year\s*of\s*import)\b/i.test(
+      combined
+    )
+  ) {
+    return CATEGORIES_MAP.IMPORTED;
+  }
+
   for (const cat of PRODUCT_CATEGORIES) {
     if (cat.id === 'OTHER' || cat.id === 'GENERAL_PACKAGED') continue;
     const match = cat.keywords.some(kw => combined.includes(kw));

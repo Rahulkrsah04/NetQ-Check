@@ -16,6 +16,7 @@ import hashlib
 import hmac
 import json
 import os
+from pathlib import Path
 import secrets
 import threading
 import time
@@ -25,7 +26,7 @@ from typing import Any, Callable, Dict, Iterable, Optional
 from flask import Response, g, jsonify, request
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from database.db import DatabaseManager, utc_now_iso
+from database.db import DatabaseManager, get_default_db_path, utc_now_iso
 from database.repositories.base import to_json
 
 
@@ -67,17 +68,163 @@ DEMO_PERSONAS: Dict[str, Dict[str, str]] = {
     },
 }
 
-_PROCESS_FALLBACK_SECRET = secrets.token_urlsafe(32)
+_PROCESS_FALLBACK_SECRET = secrets.token_urlsafe(48)
+_SECRET_LOCK = threading.Lock()
+_PERSISTED_SECRET_CACHE: Dict[str, bytes] = {}
 _REVOKED_JTIS: set[str] = set()
+_REVOKED_EXPIRIES: Dict[str, int] = {}
 _REVOKED_LOCK = threading.Lock()
 
 
+def _resolve_revocation_db(db: Optional[DatabaseManager] = None) -> Optional[DatabaseManager]:
+    if db is not None:
+        return None if str(db.db_path) == ":memory:" else db
+    db_path = get_default_db_path()
+    if str(db_path) == ":memory:":
+        return None
+    return DatabaseManager(db_path)
+
+
+def _ensure_revoked_tokens_table(conn: Any) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS revoked_tokens (
+            jti TEXT PRIMARY KEY,
+            expires_at INTEGER NOT NULL,
+            revoked_at TEXT NOT NULL
+        )
+        """
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_revoked_tokens_expires ON revoked_tokens(expires_at)"
+    )
+
+
+def cleanup_expired_revocations(
+    db: Optional[DatabaseManager] = None,
+    now_ts: Optional[int] = None,
+) -> int:
+    """Remove expired JWT revocation entries from memory cache and SQLite store."""
+    now = int(now_ts if now_ts is not None else time.time())
+    with _REVOKED_LOCK:
+        expired_keys = [k for k, exp in _REVOKED_EXPIRIES.items() if exp <= now]
+        for k in expired_keys:
+            _REVOKED_EXPIRIES.pop(k, None)
+            _REVOKED_JTIS.discard(k)
+
+    target_db = _resolve_revocation_db(db)
+    if target_db is None:
+        return len(expired_keys)
+
+    try:
+        with target_db.transaction() as conn:
+            _ensure_revoked_tokens_table(conn)
+            cur = conn.execute("DELETE FROM revoked_tokens WHERE expires_at <= ?", (now,))
+            return int(cur.rowcount or 0)
+    except Exception:
+        return len(expired_keys)
+
+
+def is_token_revoked(jti: str, db: Optional[DatabaseManager] = None) -> bool:
+    """Check whether a JWT ID is revoked in worker memory or persisted SQLite table."""
+    if not jti:
+        return False
+    now = int(time.time())
+    with _REVOKED_LOCK:
+        if jti in _REVOKED_JTIS:
+            exp = _REVOKED_EXPIRIES.get(jti)
+            if exp is None or exp > now:
+                return True
+            _REVOKED_EXPIRIES.pop(jti, None)
+            _REVOKED_JTIS.discard(jti)
+
+    target_db = _resolve_revocation_db(db)
+    if target_db is None:
+        return False
+
+    try:
+        conn = target_db.connect()
+        try:
+            _ensure_revoked_tokens_table(conn)
+            row = conn.execute(
+                "SELECT expires_at FROM revoked_tokens WHERE jti = ?",
+                (jti,),
+            ).fetchone()
+        finally:
+            conn.close()
+        if row is not None:
+            exp_val = int(row["expires_at"])
+            if exp_val > now:
+                with _REVOKED_LOCK:
+                    _REVOKED_JTIS.add(jti)
+                    _REVOKED_EXPIRIES[jti] = exp_val
+                return True
+        return False
+    except Exception:
+        return False
+
+
+def _resolve_auth_key_path() -> Optional[Path]:
+    explicit = (os.environ.get("NETQ_AUTH_KEY_PATH") or "").strip()
+    if explicit:
+        return Path(explicit).expanduser().resolve()
+    db_path = get_default_db_path()
+    if str(db_path) == ":memory:":
+        return None
+    return Path(db_path).expanduser().resolve().parent / ".netq_auth_secret"
+
+
 def get_auth_secret() -> bytes:
-    """Resolve signing secret from NETQ_AUTH_SECRET or secure per-process fallback."""
+    """
+    Resolve session signing secret cleanly without hardcoded defaults:
+    1. NETQ_AUTH_SECRET environment variable if configured
+    2. Persisted random secret next to SQLite data directory (.netq_auth_secret)
+       so restarts/idle spin-ups keep active sessions valid across worker lifecycles
+    3. Per-process random secret fallback if running strictly in-memory/read-only
+    """
     configured = (os.environ.get("NETQ_AUTH_SECRET") or "").strip()
     if configured:
         return configured.encode("utf-8")
-    return _PROCESS_FALLBACK_SECRET.encode("utf-8")
+
+    key_path = _resolve_auth_key_path()
+    if key_path is None:
+        return _PROCESS_FALLBACK_SECRET.encode("utf-8")
+
+    cache_key = str(key_path)
+    with _SECRET_LOCK:
+        cached = _PERSISTED_SECRET_CACHE.get(cache_key)
+        if cached:
+            return cached
+
+        try:
+            key_path.parent.mkdir(parents=True, exist_ok=True)
+            if key_path.is_file():
+                existing = key_path.read_text(encoding="utf-8").strip()
+                if len(existing) >= 16:
+                    secret_bytes = existing.encode("utf-8")
+                    _PERSISTED_SECRET_CACHE[cache_key] = secret_bytes
+                    return secret_bytes
+
+            generated = secrets.token_urlsafe(48)
+            try:
+                fd = os.open(str(key_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                try:
+                    os.write(fd, generated.encode("utf-8"))
+                finally:
+                    os.close(fd)
+            except FileExistsError:
+                generated = key_path.read_text(encoding="utf-8").strip() or generated
+
+            try:
+                os.chmod(str(key_path), 0o600)
+            except OSError:
+                pass
+
+            secret_bytes = generated.encode("utf-8")
+            _PERSISTED_SECRET_CACHE[cache_key] = secret_bytes
+            return secret_bytes
+        except OSError:
+            return _PROCESS_FALLBACK_SECRET.encode("utf-8")
 
 
 def is_demo_auth_enabled() -> bool:
@@ -225,39 +372,68 @@ def issue_session_token(user: Dict[str, Any], ttl_seconds: int = SESSION_TTL_SEC
     return f"{payload_b64}.{_b64url_encode(sig)}"
 
 
-def verify_session_token(token: Optional[str]) -> Optional[Dict[str, Any]]:
-    if not token or not isinstance(token, str) or "." not in token:
-        return None
+def verify_session_token_detailed(token: Optional[str]) -> tuple[Optional[Dict[str, Any]], Optional[str], Optional[str]]:
+    """
+    Validate HMAC-SHA256 session token and return (payload, error_code, error_message).
+    Distinguishes missing, expired, revoked, and malformed/invalid-signature tokens.
+    """
+    if not token or not isinstance(token, str) or not token.strip():
+        return None, "UNAUTHORIZED", "Authentication required. Please sign in to access this endpoint."
+    if "." not in token:
+        return None, "UNAUTHORIZED", "Invalid session token format. Please sign in again."
     parts = token.strip().split(".", 1)
     if len(parts) != 2:
-        return None
+        return None, "UNAUTHORIZED", "Invalid session token format. Please sign in again."
     payload_b64, sig_b64 = parts
     try:
         expected_sig = hmac.new(get_auth_secret(), payload_b64.encode("ascii"), hashlib.sha256).digest()
         provided_sig = _b64url_decode(sig_b64)
         if not hmac.compare_digest(expected_sig, provided_sig):
-            return None
+            return None, "UNAUTHORIZED", "Session signature is no longer valid. Please sign in again."
         payload = json.loads(_b64url_decode(payload_b64).decode("utf-8"))
         if not isinstance(payload, dict):
-            return None
+            return None, "UNAUTHORIZED", "Invalid session payload. Please sign in again."
         if int(payload.get("exp") or 0) <= int(time.time()):
-            return None
+            return None, "SESSION_EXPIRED", "Your session has expired. Please sign in again."
         jti = str(payload.get("jti") or "")
-        with _REVOKED_LOCK:
-            if jti and jti in _REVOKED_JTIS:
-                return None
+        if jti and is_token_revoked(jti):
+            return None, "UNAUTHORIZED", "Session has been signed out or revoked. Please sign in again."
         if payload.get("role") not in VALID_ROLES:
-            return None
-        return payload
+            return None, "UNAUTHORIZED", "Invalid session role claims. Please sign in again."
+        return payload, None, None
     except Exception:
-        return None
+        return None, "UNAUTHORIZED", "Invalid session credentials. Please sign in again."
 
 
-def revoke_session_token(token: Optional[str]) -> None:
+def verify_session_token(token: Optional[str]) -> Optional[Dict[str, Any]]:
+    payload, _, _ = verify_session_token_detailed(token)
+    return payload
+
+
+def revoke_session_token(token: Optional[str], db: Optional[DatabaseManager] = None) -> None:
     payload = verify_session_token(token)
     if payload and payload.get("jti"):
+        jti = str(payload["jti"])
+        exp = int(payload.get("exp") or (int(time.time()) + SESSION_TTL_SECONDS))
         with _REVOKED_LOCK:
-            _REVOKED_JTIS.add(str(payload["jti"]))
+            _REVOKED_JTIS.add(jti)
+            _REVOKED_EXPIRIES[jti] = exp
+        target_db = _resolve_revocation_db(db)
+        if target_db is not None:
+            now_ts = int(time.time())
+            try:
+                with target_db.transaction() as conn:
+                    _ensure_revoked_tokens_table(conn)
+                    conn.execute(
+                        """
+                        INSERT OR REPLACE INTO revoked_tokens (jti, expires_at, revoked_at)
+                        VALUES (?, ?, ?)
+                        """,
+                        (jti, exp, utc_now_iso()),
+                    )
+                    conn.execute("DELETE FROM revoked_tokens WHERE expires_at <= ?", (now_ts,))
+            except Exception:
+                pass
 
 
 def extract_request_token() -> Optional[str]:
@@ -290,6 +466,11 @@ def clear_session_cookie(response: Response) -> Response:
     return response
 
 
+def inspect_request_auth() -> tuple[Optional[Dict[str, Any]], Optional[str], Optional[str]]:
+    token = extract_request_token()
+    return verify_session_token_detailed(token)
+
+
 def get_authenticated_user() -> Optional[Dict[str, Any]]:
     token = extract_request_token()
     return verify_session_token(token)
@@ -307,7 +488,7 @@ def validate_role_transition(base_role: str, target_role: str) -> tuple[bool, Op
 
 def authenticate_with_password(db: DatabaseManager, email: str, password: str) -> Optional[Dict[str, Any]]:
     clean_email = (email or "").strip().lower()
-    if not clean_email or not password:
+    if not clean_email or len(clean_email) > 254 or not password or len(password) > 128:
         return None
     conn = db.connect()
     try:
@@ -358,12 +539,14 @@ def register_inspector_account(
     display_name: Optional[str] = None,
 ) -> tuple[Optional[Dict[str, Any]], Optional[str], int]:
     clean_email = (email or "").strip().lower()
-    if not clean_email or "@" not in clean_email:
+    if not clean_email or "@" not in clean_email or len(clean_email) > 254:
         return None, "Please enter a valid email address.", 400
-    if not password or len(password) < 6:
+    if not password or not password.strip() or len(password) < 6:
         return None, "Password must be at least 6 characters.", 400
+    if len(password) > 128:
+        return None, "Password must not exceed 128 characters.", 400
 
-    clean_name = (display_name or clean_email.split("@")[0].replace(".", " ")).strip()
+    clean_name = (display_name or clean_email.split("@")[0].replace(".", " ")).strip()[:120]
     if not clean_name:
         clean_name = "Inspector"
 
@@ -414,14 +597,14 @@ def require_auth(fn: Callable) -> Callable:
 
     @wraps(fn)
     def wrapper(*args, **kwargs):
-        user = get_authenticated_user()
+        user, err_code, err_msg = inspect_request_auth()
         if user is None:
             return (
                 jsonify(
                     {
                         "success": False,
-                        "code": "UNAUTHORIZED",
-                        "error": "Authentication required. Please sign in to access this endpoint.",
+                        "code": err_code or "UNAUTHORIZED",
+                        "error": err_msg or "Authentication required. Please sign in to access this endpoint.",
                     }
                 ),
                 401,
@@ -445,14 +628,14 @@ def require_roles(*allowed_roles: Iterable[str]) -> Callable:
     def decorator(fn: Callable) -> Callable:
         @wraps(fn)
         def wrapper(*args, **kwargs):
-            user = get_authenticated_user()
+            user, err_code, err_msg = inspect_request_auth()
             if user is None:
                 return (
                     jsonify(
                         {
                             "success": False,
-                            "code": "UNAUTHORIZED",
-                            "error": "Authentication required. Please sign in to access this endpoint.",
+                            "code": err_code or "UNAUTHORIZED",
+                            "error": err_msg or "Authentication required. Please sign in to access this endpoint.",
                         }
                     ),
                     401,

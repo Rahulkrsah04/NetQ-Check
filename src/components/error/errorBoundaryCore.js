@@ -35,7 +35,9 @@ export class ErrorBoundaryCore {
     if (typeof this.props.onError === 'function') {
       try {
         this.props.onError(error, errorInfo);
-      } catch (_) {}
+      } catch {
+        // Ignore downstream error callback failures inside ErrorBoundaryCore
+      }
     }
   }
 
@@ -44,7 +46,9 @@ export class ErrorBoundaryCore {
     if (typeof this.props.onReset === 'function') {
       try {
         this.props.onReset();
-      } catch (_) {}
+      } catch {
+        // Ignore reset hook failures during recovery
+      }
     }
   };
 

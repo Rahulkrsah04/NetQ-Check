@@ -8,7 +8,7 @@ import re
 from typing import Any, Dict, List
 
 from .declaration_parser import ALL_DECLARATION_FIELDS
-from .noise_guard import assess_declaration_value_quality
+from .noise_guard import assess_declaration_value_quality, safe_parse_float
 
 CONFLICT_CHECK_FIELDS = {
     "mrp",
@@ -28,13 +28,13 @@ def normalize_for_equivalence(val: Any) -> str:
 
     if re.search(r"rs\.?|₹|inr", text, re.IGNORECASE):
         pm = re.search(r"(?:rs\.?|₹|inr)?\s*([\d,]+(?:\.\d+)?)", text, re.IGNORECASE)
-        if pm:
-            num = float(pm.group(1).replace(",", ""))
+        num = safe_parse_float(pm.group(1)) if pm else None
+        if num is not None:
             return f"CURRENCY_{num:.2f}"
 
     qm = re.search(r"([\d.]+)\s*(kg|g|gm|gram|grams|ml|l|ltr|litre|liter|mg|pcs|pieces)\b", text, re.IGNORECASE)
-    if qm:
-        amt = float(qm.group(1))
+    amt = safe_parse_float(qm.group(1)) if qm else None
+    if qm and amt is not None:
         unit = qm.group(2).lower()
         if unit == "kg":
             return f"QTY_{amt * 1000.0:.1f}_G"

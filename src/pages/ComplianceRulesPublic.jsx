@@ -1,4 +1,4 @@
-﻿import { Link } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { ShieldCheck, Info, ArrowRight, BookOpen, SearchCheck } from 'lucide-react';
 import { RULES_REPOSITORY, RULE_CATEGORIES, REQUIREMENT_TYPES, VALIDATION_TYPES } from '../services/ruleRepository/ruleRepository';
 

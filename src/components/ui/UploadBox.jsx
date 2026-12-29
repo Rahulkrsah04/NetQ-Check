@@ -77,12 +77,12 @@ export function UploadBox({ onFileSelect, preview, onClear, error }) {
             </p>
             <p className="text-xs text-[var(--text-secondary)] mt-1">or <span className="text-[#0F766E] dark:text-[#2DD4BF] underline font-medium cursor-pointer">browse from device</span></p>
           </div>
-          <div className="flex gap-2 text-xs text-[var(--text-secondary)]">
-            <span className="tag">PNG</span>
-            <span className="tag">JPG</span>
-            <span className="tag">JPEG</span>
-            <span className="tag">WEBP</span>
-            <span className="tag">Max 10 MB</span>
+          <div className="flex flex-wrap justify-center gap-2 text-xs text-[var(--text-secondary)]">
+            <span className="tag whitespace-nowrap">PNG</span>
+            <span className="tag whitespace-nowrap">JPG</span>
+            <span className="tag whitespace-nowrap">JPEG</span>
+            <span className="tag whitespace-nowrap">WEBP</span>
+            <span className="tag whitespace-nowrap">Max 10 MB</span>
           </div>
         </div>
       </div>

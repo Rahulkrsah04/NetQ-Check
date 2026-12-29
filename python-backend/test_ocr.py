@@ -270,6 +270,48 @@ class TestPythonOcrEngine(unittest.TestCase):
             )
         )
 
+    def test_tiny_crop_safety_and_upside_down_front_label_orientation(self):
+        import numpy as np
+        from ocr.orientation import score_ocr_readability, should_accept_rotation
+        from ocr.roi_recovery import recover_dot_matrix_regions
+
+        # Narrow 2x36 strip must never be sent to OCR execution
+        tiny_strip = np.full((36, 2), 255, dtype=np.uint8)
+        called = {"count": 0}
+
+        def _fake_ocr(_img, _psm):
+            called["count"] += 1
+            return [], []
+
+        out = recover_dot_matrix_regions(
+            tiny_strip,
+            [{"text": "Net Qty:", "bbox": {"x": 10, "y": 20, "width": 10, "height": 5}}],
+            _fake_ocr,
+            scan_id="SCAN-TINY",
+            image_id="IMG-TINY",
+            image_type="Side Label",
+        )
+        self.assertEqual(out, [])
+        self.assertEqual(called["count"], 0)
+
+        # Low-confidence upside-down gibberish vs sparse upright front label words should accept 180 deg rotation
+        s0 = score_ocr_readability(
+            [
+                {"text": "=e", "confidence": 0.45},
+                {"text": "Bev", "confidence": 0.48},
+                {"text": "SINMADIVAOS", "confidence": 0.42},
+            ]
+        )
+        s180 = score_ocr_readability(
+            [
+                {"text": "Nutrela!", "confidence": 0.56},
+                {"text": "SOYA", "confidence": 0.60},
+                {"text": "CHUNKS", "confidence": 0.58},
+            ]
+        )
+        self.assertGreater(s180, s0)
+        self.assertTrue(should_accept_rotation(s0, 180, s180))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -1,74 +1,90 @@
-﻿// ============================================================
+// ============================================================
 // NetQ Check — Inspection Reports Center
 // Access, regenerate and download compliance reports connected to scan assessments
 // ============================================================
 
-import React, { useState } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
-import { Download, Eye, FileText, Package, Calendar, CheckCircle, XCircle, AlertTriangle, Search } from 'lucide-react';
+import { Download, Eye, FileText, CheckCircle, XCircle, AlertTriangle, Search } from 'lucide-react';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import Button from '../components/ui/Button';
-import { getAllScans } from '../services/repositories/scanRepository';
-import { getAssessmentByScanId, getAssessmentById } from '../services/repositories/assessmentRepository';
-import { getProductById } from '../services/repositories/productRepository';
-import { saveReport, getAllReports } from '../services/repositories/reportRepository';
+import { EditableExportButtons } from '../components/inspection/InspectionReviewPanel';
+import BackendErrorBanner from '../components/ui/BackendErrorBanner';
+import {
+  classifyBackendError,
+  fetchInspectionDetailFromSQLite,
+  fetchReportsFromSQLite,
+  recordReportInSQLite,
+} from '../services/compliance/pythonComplianceService';
 import { generatePDFReport } from '../services/reportService';
-import { useAuth } from '../contexts/AuthContext';
 import { format } from 'date-fns';
 import toast from 'react-hot-toast';
 
 export default function Reports() {
   const [downloadingId, setDownloadingId] = useState(null);
   const [searchTerm, setSearchTerm] = useState('');
-  const { user } = useAuth();
+  const [inspections, setInspections] = useState([]);
+  const [generatedCount, setGeneratedCount] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [backendError, setBackendError] = useState(null);
 
-  const allScans = getAllScans();
-  const allReports = getAllReports();
-
-  const filteredScans = allScans.filter(scan => {
-    if (!searchTerm) return true;
-    const q = searchTerm.toLowerCase();
-    return (
-      scan.scanId.toLowerCase().includes(q) ||
-      (scan.normalizedData?.productName || '').toLowerCase().includes(q) ||
-      (scan.category || '').toLowerCase().includes(q)
-    );
-  });
-
-  const handleDownload = async (scan) => {
-    setDownloadingId(scan.scanId);
+  const loadReports = useCallback(async () => {
+    setLoading(true);
+    setBackendError(null);
     try {
-      const assessment = getAssessmentByScanId(scan.scanId) || getAssessmentById(scan.assessmentId);
-      const product = scan.productId ? getProductById(scan.productId) : null;
-      const extractedData = scan.normalizedData || {};
+      const data = await fetchReportsFromSQLite({ search: searchTerm });
+      setInspections(data.inspections || []);
+      setGeneratedCount(Number(data.generatedCount || 0));
+    } catch (err) {
+      setBackendError(classifyBackendError(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [searchTerm]);
+
+  useEffect(() => {
+    loadReports();
+  }, [loadReports]);
+
+  const handleDownload = async (scanItem) => {
+    setDownloadingId(scanItem.scanId);
+    try {
+      const detail = await fetchInspectionDetailFromSQLite(scanItem.assessmentId || scanItem.scanId);
+      const assessment = detail.assessment;
+      const product = detail.product;
+      const extractedData = detail.declarations || detail.scan?.normalizedData || {};
       const complianceResults = assessment?.checks || [];
       const summary = assessment?.summary || {
         total: complianceResults.length,
-        pass: complianceResults.filter(r => r.status === 'PASS').length,
-        fail: complianceResults.filter(r => r.status === 'FAIL').length,
-        review: complianceResults.filter(r => r.status === 'NEEDS_REVIEW').length,
+        passedCount: complianceResults.filter(r => r.status === 'PASS').length,
+        failedCount: complianceResults.filter(r => r.status === 'FAIL').length,
+        reviewCount: complianceResults.filter(r => r.status === 'REVIEW' || r.status === 'NEEDS_REVIEW').length,
       };
 
       const filename = await generatePDFReport({
-        scan,
+        scan: detail.scan || scanItem,
         extractedData,
+        normalizedData: detail.scan?.normalizedData || extractedData,
         complianceResults,
         summary,
-        overallStatus: assessment?.overallStatus || scan.status,
+        overallStatus: assessment?.overallStatus || scanItem.overallStatus,
+        category: { id: scanItem.category, name: scanItem.category },
         audit: assessment,
+        images: detail.images || [],
       });
 
-      saveReport({
-        assessmentId: assessment?.assessmentId || scan.assessmentId,
-        scanId: scan.scanId,
-        productId: product?.productId || scan.productId,
-        title: `Compliance Inspection Report - ${scan.scanId}`,
-      }, user);
+      await recordReportInSQLite({
+        assessmentId: assessment?.assessmentId || scanItem.assessmentId,
+        scanId: scanItem.scanId,
+        productId: product?.productId || scanItem.productId,
+        title: `Compliance Inspection Report - ${scanItem.scanId}`,
+      });
 
+      setGeneratedCount((prev) => prev + 1);
       toast.success(`Report saved & downloaded: ${filename}`);
     } catch (err) {
       console.error(err);
-      toast.error('PDF generation failed. Please try again.');
+      toast.error(err?.message || 'PDF generation failed. Please try again.');
     } finally {
       setDownloadingId(null);
     }
@@ -79,7 +95,9 @@ export default function Reports() {
       <div className="page-header">
         <div>
           <h1 className="page-title">Inspection Reports Center</h1>
-          <p className="page-desc">Download and view official Legal Metrology preliminary compliance reports ({allReports.length} Generated)</p>
+          <p className="page-desc">
+            Download and view Legal Metrology preliminary screening reports ({inspections.length} Ready · {generatedCount} Report Export{generatedCount === 1 ? '' : 's'} Recorded)
+          </p>
         </div>
         <Link to="/scan" className="btn btn-primary">
           Scan & Generate Report
@@ -101,19 +119,26 @@ export default function Reports() {
       </div>
 
       {/* Reports List */}
-      {filteredScans.length === 0 ? (
+      {backendError ? (
+        <BackendErrorBanner error={backendError} onRetry={loadReports} />
+      ) : loading ? (
+        <div className="card py-12 text-center space-y-2.5">
+          <div className="w-7 h-7 border-2 border-[#0F766E] border-t-transparent rounded-full animate-spin mx-auto" />
+          <p className="text-xs text-[var(--text-secondary)]">Loading compliance reports from SQLite...</p>
+        </div>
+      ) : inspections.length === 0 ? (
         <div className="card text-center py-12">
           <FileText className="w-12 h-12 text-[var(--text-secondary)]/50 mx-auto mb-3" />
           <h3 className="font-semibold text-[var(--text-primary)] text-base">No Reports Found</h3>
-          <p className="text-[var(--text-secondary)] text-xs mt-1">No inspection reports match your search criteria.</p>
+          <p className="text-[var(--text-secondary)] text-xs mt-1">
+            {searchTerm ? 'No inspection reports match your search criteria.' : 'No completed inspections found in SQLite yet.'}
+          </p>
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4">
-          {filteredScans.map((scan) => {
-            const assessment = getAssessmentByScanId(scan.scanId) || getAssessmentById(scan.assessmentId);
-            const product = scan.productId ? getProductById(scan.productId) : null;
-            const productName = product?.productName || scan.normalizedData?.productName || scan.rawOCRData?.productName || 'Prepacked Commodity';
-            const status = assessment?.overallStatus || scan.status;
+          {inspections.map((scan) => {
+            const productName = scan.productName || 'Prepacked Commodity';
+            const status = scan.overallStatus || scan.scanStatus;
 
             return (
               <div key={scan.scanId} className="card card-hover">
@@ -134,28 +159,33 @@ export default function Reports() {
                       <span>Category: {scan.category}</span>
                     </div>
 
-                    {assessment?.summary && (
-                      <div className="flex gap-3 mt-2 text-xs">
-                        <span className="text-emerald-700 dark:text-emerald-300 font-semibold flex items-center gap-1">
-                          <CheckCircle className="w-3.5 h-3.5" /> {assessment.summary.passedCount || 0} Passed
-                        </span>
-                        {assessment.summary.failedCount > 0 && (
-                          <span className="text-red-700 dark:text-red-300 font-semibold flex items-center gap-1">
-                            <XCircle className="w-3.5 h-3.5" /> {assessment.summary.failedCount} Failed
+                    {scan.summary && (() => {
+                      const passedCount = scan.summary.passedCount ?? scan.summary.pass ?? 0;
+                      const failedCount = scan.summary.failedCount ?? scan.summary.fail ?? 0;
+                      const reviewCount = scan.summary.reviewCount ?? scan.summary.review ?? 0;
+                      return (
+                        <div className="flex gap-3 mt-2 text-xs">
+                          <span className="text-emerald-700 dark:text-emerald-300 font-semibold flex items-center gap-1">
+                            <CheckCircle className="w-3.5 h-3.5" /> {passedCount} Passed
                           </span>
-                        )}
-                        {assessment.summary.reviewCount > 0 && (
-                          <span className="text-amber-700 dark:text-amber-300 font-semibold flex items-center gap-1">
-                            <AlertTriangle className="w-3.5 h-3.5" /> {assessment.summary.reviewCount} Review
-                          </span>
-                        )}
-                      </div>
-                    )}
+                          {failedCount > 0 && (
+                            <span className="text-red-700 dark:text-red-300 font-semibold flex items-center gap-1">
+                              <XCircle className="w-3.5 h-3.5" /> {failedCount} Failed
+                            </span>
+                          )}
+                          {reviewCount > 0 && (
+                            <span className="text-amber-700 dark:text-amber-300 font-semibold flex items-center gap-1">
+                              <AlertTriangle className="w-3.5 h-3.5" /> {reviewCount} Review
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
 
-                  <div className="flex gap-2 flex-shrink-0">
+                  <div className="flex gap-2 flex-shrink-0 flex-wrap">
                     <Link
-                      to={`/result/${assessment?.assessmentId || scan.scanId}`}
+                      to={`/result/${scan.assessmentId || scan.scanId}`}
                       className="btn btn-secondary btn-sm text-xs font-semibold text-[var(--text-primary)]"
                     >
                       <Eye className="w-3.5 h-3.5 text-[#0F766E] dark:text-[#2DD4BF]" />
@@ -170,6 +200,7 @@ export default function Reports() {
                     >
                       Download PDF
                     </Button>
+                    <EditableExportButtons targetId={scan.assessmentId || scan.scanId} onComplete={loadReports}/>
                   </div>
                 </div>
               </div>

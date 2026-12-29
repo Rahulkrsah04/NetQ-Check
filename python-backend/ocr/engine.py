@@ -116,6 +116,7 @@ class PythonOcrEngine:
         auto_orient: bool = True,
         scan_id: str = "",
         image_id: str = "",
+        image_type: str = "",
     ) -> tuple[Dict[str, Any], int]:
         started = time.perf_counter()
         effective_psm = 11 if psm is None else psm
@@ -201,6 +202,21 @@ class PythonOcrEngine:
                 psm_override: Optional[int] = None,
             ) -> tuple[list[Dict[str, Any]], list[Dict[str, Any]], float]:
                 nonlocal ocr_passes, subprocess_calls, worker_mode
+                if (
+                    gray_candidate is None
+                    or getattr(gray_candidate, "size", 0) == 0
+                    or gray_candidate.shape[0] < 16
+                    or gray_candidate.shape[1] < 16
+                ):
+                    shape = getattr(gray_candidate, "shape", None)
+                    logger.warning(
+                        "OCR_INPUT_TOO_SMALL scanId=%s imageId=%s imageType=%s shape=%s minReq=16x16",
+                        scan_id or "-",
+                        image_id or "-",
+                        image_type or "-",
+                        shape,
+                    )
+                    return [], [], 0.0
                 ocr_passes += 1
                 run_psm = config.psm if psm_override is None else psm_override
                 capi_res = extract_words_and_lines_capi(
@@ -284,6 +300,17 @@ class PythonOcrEngine:
                 lines = merge_dense_psm6_lines(lines, dense_lines)
                 ocr_rot_passes_ms = round(ocr_rot_passes_ms + (time.perf_counter() - t_dense0) * 1000.0, 2)
 
+            if best_score < 22.0 and best_gray is not None:
+                t_inv0 = time.perf_counter()
+                raw_for_inv = prep_result.raw_gray_image if prep_result.raw_gray_image is not None else best_gray
+                if prep_result.raw_gray_image is not None and best_rot_code is not None:
+                    raw_for_inv = cv2.rotate(prep_result.raw_gray_image, best_rot_code)
+                inv_candidate = 255 - raw_for_inv
+                _, inv_lines, inv_score = _run_data_gray(inv_candidate, psm_override=6)
+                if inv_lines and inv_score >= 6.0:
+                    lines = merge_dense_psm6_lines(lines, inv_lines)
+                ocr_rot_passes_ms = round(ocr_rot_passes_ms + (time.perf_counter() - t_inv0) * 1000.0, 2)
+
             if needs_dot_matrix_recovery(lines):
                 t_roi0 = time.perf_counter()
                 raw_src = prep_result.raw_gray_image if prep_result.raw_gray_image is not None else best_gray
@@ -293,6 +320,9 @@ class PythonOcrEngine:
                     raw_src,
                     lines,
                     lambda img_cand, psm_mode: _run_data_gray(img_cand, psm_override=psm_mode)[:2],
+                    scan_id=scan_id,
+                    image_id=image_id,
+                    image_type=image_type,
                 )
                 if roi_lines:
                     lines.extend(roi_lines)
@@ -354,7 +384,11 @@ class PythonOcrEngine:
                 {
                     "scanId": scan_id or None,
                     "imageId": image_id or None,
+                    "imageType": image_type or None,
                     "bytesIn": len(image_bytes),
+                    "origDims": f"{prep_result.metadata.get('originalWidth')}x{prep_result.metadata.get('originalHeight')}",
+                    "procDims": f"{prep_result.metadata.get('processedWidth')}x{prep_result.metadata.get('processedHeight')}",
+                    "ocrInputDims": f"{int(best_gray.shape[1])}x{int(best_gray.shape[0])}" if best_gray is not None else None,
                     "dims": f"{prep_result.metadata.get('originalWidth')}x{prep_result.metadata.get('originalHeight')}->{prep_result.metadata.get('processedWidth')}x{prep_result.metadata.get('processedHeight')}",
                     "orientationMethod": orientation_method,
                     "appliedRotation": applied_rotation,

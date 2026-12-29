@@ -151,6 +151,12 @@ CREATE TABLE IF NOT EXISTS audit_logs (
     timestamp TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS revoked_tokens (
+    jti TEXT PRIMARY KEY,
+    expires_at INTEGER NOT NULL,
+    revoked_at TEXT NOT NULL
+);
+
 -- Indexes for common inspection, compliance, and audit queries
 CREATE INDEX IF NOT EXISTS idx_products_category ON products(category_id);
 CREATE INDEX IF NOT EXISTS idx_products_status ON products(latest_status);
@@ -169,3 +175,22 @@ CREATE INDEX IF NOT EXISTS idx_reports_scan_id ON reports(scan_id);
 CREATE INDEX IF NOT EXISTS idx_audit_timestamp ON audit_logs(timestamp DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_action ON audit_logs(action);
 CREATE INDEX IF NOT EXISTS idx_audit_entity ON audit_logs(entity_type, entity_id);
+CREATE INDEX IF NOT EXISTS idx_revoked_tokens_expires ON revoked_tokens(expires_at);
+
+-- Additive review workflow; existing inspection and evidence records remain unchanged.
+CREATE TABLE IF NOT EXISTS inspection_followups (
+    scan_id TEXT PRIMARY KEY REFERENCES scans(scan_id) ON DELETE CASCADE,
+    status TEXT NOT NULL CHECK (status IN ('OPEN','UNDER_REVIEW','CORRECTIVE_ACTION_REQUIRED','RESOLVED')),
+    remarks TEXT NOT NULL,
+    updated_by TEXT REFERENCES users(uid) ON DELETE SET NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS image_calibrations (
+    image_id TEXT PRIMARY KEY REFERENCES images(image_id) ON DELETE CASCADE,
+    reference_pixels REAL NOT NULL CHECK (reference_pixels > 0),
+    reference_mm REAL NOT NULL CHECK (reference_mm > 0),
+    updated_by TEXT REFERENCES users(uid) ON DELETE SET NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_followup_status ON inspection_followups(status);

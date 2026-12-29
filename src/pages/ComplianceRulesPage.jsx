@@ -1,7 +1,6 @@
-﻿import { useState } from 'react';
-import { ShieldCheck, ChevronDown, ChevronUp, Info, BookOpen, SearchCheck, CheckCircle2, Filter, AlertTriangle } from 'lucide-react';
+import { useState } from 'react';
+import { ShieldCheck, ChevronDown, ChevronUp, Info, BookOpen, SearchCheck, CheckCircle2, Filter } from 'lucide-react';
 import { RULES_REPOSITORY, REQUIREMENT_TYPES, APPLICABILITY_TYPES, VALIDATION_TYPES, SEVERITY_LEVELS, RULE_SET_VERSION } from '../services/ruleRepository/ruleRepository';
-import { PRODUCT_CATEGORIES } from '../services/ruleEngine/productCategories';
 
 export default function ComplianceRulesPage() {
   const [activeCategory, setActiveCategory] = useState('All');
@@ -56,9 +55,25 @@ export default function ComplianceRulesPage() {
 
       {/* Interactive Filters Bar */}
       <div className="card mb-5">
-        <div className="flex items-center gap-2 mb-3 text-xs font-bold text-[var(--text-primary)]">
-          <Filter className="w-3.5 h-3.5 text-[#0F766E] dark:text-[#2DD4BF]" />
-          <span>Filter Rule Repository</span>
+        <div className="flex items-center justify-between gap-2 mb-3 text-xs font-bold text-[var(--text-primary)]">
+          <div className="flex items-center gap-2">
+            <Filter className="w-3.5 h-3.5 text-[#0F766E] dark:text-[#2DD4BF]" />
+            <span>Filter Rule Repository</span>
+          </div>
+          {(activeCategory !== 'All' || activeType !== 'All' || activeSeverity !== 'All') && (
+            <button
+              type="button"
+              id="reset-rule-filters-btn"
+              onClick={() => {
+                setActiveCategory('All');
+                setActiveType('All');
+                setActiveSeverity('All');
+              }}
+              className="text-[11px] font-semibold text-[#0F766E] dark:text-[#2DD4BF] hover:underline"
+            >
+              Reset Filters
+            </button>
+          )}
         </div>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
           {/* Category Filter */}

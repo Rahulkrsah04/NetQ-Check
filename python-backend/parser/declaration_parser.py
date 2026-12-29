@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 
 from .evidence_mapper import build_declaration_record, resolve_field_evidence
 from .field_extractors import (
+    extract_batch_number,
     extract_consumer_care,
     extract_country_of_origin,
     extract_dates,
@@ -30,6 +31,7 @@ ALL_DECLARATION_FIELDS = (
     "manufactureDate",
     "expiryDate",
     "consumerCare",
+    "batchNumber",
     "countryOfOrigin",
 )
 
@@ -131,6 +133,7 @@ def parse_ocr_declarations(
     mfg_res = extract_manufacturer(text)
     dates_res = extract_dates(text)
     care_res = extract_consumer_care(text)
+    batch_res = extract_batch_number(text)
     country_res = extract_country_of_origin(text)
     usp_res = extract_unit_sale_price(text)
 
@@ -307,6 +310,16 @@ def parse_ocr_declarations(
         multi_line_bbox=True,
     )
 
+    batch_field = _finalize_standard_field(
+        field_key="batchNumber",
+        extracted=batch_res,
+        lines=lines,
+        bbox_matcher=re.compile(r"batch|lot\s*no|b\.?\s*no", re.IGNORECASE),
+        source_image_id=source_image_id,
+        source_image_type=source_image_type,
+        not_detected_remark="Batch / Lot number not detected",
+    )
+
     country_field = _finalize_standard_field(
         field_key="countryOfOrigin",
         extracted=country_res,
@@ -328,6 +341,7 @@ def parse_ocr_declarations(
         "manufactureDate": mfg_date_field,
         "expiryDate": exp_date_field,
         "consumerCare": care_field,
+        "batchNumber": batch_field,
         "countryOfOrigin": country_field,
     }
 

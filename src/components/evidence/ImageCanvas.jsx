@@ -3,8 +3,8 @@
 // Interactive image view container with Zoom, Pan and Bounding Box overlays
 // ============================================================
 
-import React, { useState } from 'react';
-import { ZoomIn, ZoomOut, RotateCcw, Maximize2 } from 'lucide-react';
+import { useState } from 'react';
+import { ZoomIn, ZoomOut, RotateCcw } from 'lucide-react';
 import BoundingBox from './BoundingBox';
 
 export default function ImageCanvas({ imageUrl, boundingBox, fieldLabel, confidence, status, imageLabel = 'Product Label' }) {

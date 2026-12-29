@@ -4,21 +4,18 @@ services:
     runtime: docker
     dockerfilePath: ./Dockerfile
     dockerContext: .
-    plan: starter
+    branch: deploy/render-production
+    plan: free
     healthCheckPath: /health
-    disk:
-      name: netq-check-data
-      mountPath: /var/data
-      sizeGB: 1
     envVars:
       - key: NETQ_DB_PATH
-        value: /var/data/netq_check.sqlite3
+        value: /tmp/netq-check/netq_check.sqlite3
       - key: NETQ_UPLOADS_DIR
-        value: /var/data/uploads/images
-      - key: NETQ_AUTH_SECRET
-        generateValue: true
-      - key: NETQ_ENABLE_DEMO_AUTH
+        value: /tmp/netq-check/uploads/images
+      - key: NETQ_EPHEMERAL_STORAGE
         value: "true"
+      - key: NETQ_ENABLE_DEMO_AUTH
+        value: "false"
       - key: TESSERACT_CMD
         value: /usr/bin/tesseract
       - key: LOG_LEVEL

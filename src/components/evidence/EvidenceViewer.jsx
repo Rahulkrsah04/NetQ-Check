@@ -3,8 +3,8 @@
 // Full-screen interactive modal combining Image Canvas and Evidence Side Panel
 // ============================================================
 
-import React, { useState } from 'react';
-import { X, Eye, ShieldCheck, Layers, FileCheck } from 'lucide-react';
+import { useState } from 'react';
+import { X, Eye } from 'lucide-react';
 import ImageCanvas from './ImageCanvas';
 import EvidencePanel from './EvidencePanel';
 

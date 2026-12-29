@@ -4,7 +4,19 @@
 // ============================================================
 
 const TOKEN_STORAGE_KEY = 'netq_auth_token_v1';
+export const AUTH_INVALIDATED_EVENT = 'netq-auth-invalidated';
 let memoryToken = null;
+
+export function notifyAuthInvalidated(detail = {}) {
+  clearSessionToken();
+  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+    try {
+      window.dispatchEvent(new CustomEvent(AUTH_INVALIDATED_EVENT, { detail }));
+    } catch {
+      // ignore event dispatch errors in restricted environments
+    }
+  }
+}
 
 /**
  * Resolve backend base URL cleanly across all environments:
@@ -25,34 +37,14 @@ export function resolveBackendBaseUrl(envOverride = '') {
 }
 
 export function getSessionToken() {
-  if (memoryToken) return memoryToken;
-  try {
-    const stored =
-      (typeof localStorage !== 'undefined' && localStorage.getItem(TOKEN_STORAGE_KEY)) ||
-      (typeof sessionStorage !== 'undefined' && sessionStorage.getItem(TOKEN_STORAGE_KEY));
-    if (stored) {
-      memoryToken = stored;
-      return stored;
-    }
-  } catch {
-    // ignore storage access restrictions
-  }
-  return null;
+  return memoryToken;
 }
 
-export function setSessionToken(token, rememberMe = true) {
+// Keep bearer fallback in runtime memory only; the HttpOnly cookie restores
+// same-origin browser sessions on refresh. Remove tokens left by older versions.
+export function setSessionToken(token) {
+  clearSessionToken();
   memoryToken = token || null;
-  try {
-    if (typeof localStorage !== 'undefined') localStorage.removeItem(TOKEN_STORAGE_KEY);
-    if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-    if (!token) return;
-    const storage = rememberMe ? localStorage : sessionStorage;
-    if (storage && typeof storage.setItem === 'function') {
-      storage.setItem(TOKEN_STORAGE_KEY, token);
-    }
-  } catch {
-    // ignore storage quota errors
-  }
 }
 
 export function clearSessionToken() {

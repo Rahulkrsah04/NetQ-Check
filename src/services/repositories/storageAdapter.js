@@ -41,7 +41,7 @@ export function getStorageUsageEstimate() {
         totalChars += (key.length + val.length) * 2; // UTF-16 ~2 bytes/char
       }
     }
-  } catch (_) {}
+  } catch { /* best-effort cleanup; failure is non-fatal */ }
 
   const quotaBytes = 5 * 1024 * 1024; // typical 5MB
   return {
@@ -59,7 +59,7 @@ export function getStorageUsageEstimate() {
  * @param {string} [currentKey=null]
  * @returns {boolean} Whether any storage was freed
  */
-export function performStorageLruEviction(storage, currentKey = null) {
+export function performStorageLruEviction(storage) {
   let freedSomething = false;
 
   // 1. Prune scans (keep 5 newest)
@@ -73,7 +73,7 @@ export function performStorageLruEviction(storage, currentKey = null) {
         freedSomething = true;
       }
     }
-  } catch (_) {}
+  } catch { /* best-effort cleanup; failure is non-fatal */ }
 
   // 2. Prune audit logs (keep 25 newest)
   const auditKey = 'netq_db_audit_v4';
@@ -86,7 +86,7 @@ export function performStorageLruEviction(storage, currentKey = null) {
         freedSomething = true;
       }
     }
-  } catch (_) {}
+  } catch { /* best-effort cleanup; failure is non-fatal */ }
 
   // 3. Prune evidence records (keep 10 newest)
   const evidenceKey = 'netq_db_evidence_v4';
@@ -99,7 +99,7 @@ export function performStorageLruEviction(storage, currentKey = null) {
         freedSomething = true;
       }
     }
-  } catch (_) {}
+  } catch { /* best-effort cleanup; failure is non-fatal */ }
 
   return freedSomething;
 }
@@ -192,7 +192,7 @@ export class StorageAdapter {
         try {
           storage.setItem(this.key, JSON.stringify(all));
           console.info(`LocalStorage write succeeded for ${this.key} after LRU eviction.`);
-        } catch (retryErr) {
+        } catch {
           console.warn(`LocalStorage write failed after LRU eviction for ${this.key}; cached in memory.`);
           memoryStorage[this.key] = JSON.stringify(all);
         }

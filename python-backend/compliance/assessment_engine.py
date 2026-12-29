@@ -125,7 +125,14 @@ def _evaluate_single_rule(
     elif data_key == "manufacturer":
         val_res = validate_address(raw_value, parsed_details)
     elif val_type == "TEXT_PATTERN":
-        val_res = validate_text(raw_value, rule.get("patterns"))
+        pattern_input = raw_value
+        if data_key == "countryOfOrigin" and raw_value and str(raw_value).strip():
+            orig_val = field_item.get("originalValue") or source_evidence.get("originalValue")
+            if orig_val and str(orig_val).strip():
+                orig_check = validate_text(str(orig_val), rule.get("patterns"))
+                if orig_check.get("isValid") and not orig_check.get("isWarning"):
+                    pattern_input = str(orig_val)
+        val_res = validate_text(pattern_input, rule.get("patterns"))
     else:
         val_res = validate_presence(raw_value)
 

@@ -28,7 +28,7 @@ function extractReadableTextFromPdfBuffer(pdfBuffer) {
     const chunk = Buffer.from(match[1], 'latin1');
     try {
       combined += '\n' + zlib.inflateSync(chunk).toString('latin1');
-    } catch (_) {
+    } catch {
       combined += '\n' + chunk.toString('latin1');
     }
   }

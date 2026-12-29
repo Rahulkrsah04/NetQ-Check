@@ -3,8 +3,7 @@
 // Objective diff comparison modal between current inspection and historical baseline
 // ============================================================
 
-import React from 'react';
-import { X, ArrowRightLeft, CheckCircle2, AlertTriangle, HelpCircle, History } from 'lucide-react';
+import { X, ArrowRightLeft, HelpCircle } from 'lucide-react';
 import { compareScans } from '../../services/comparison/scanComparisonService';
 
 export default function ScanComparisonModal({ isOpen, onClose, currentScan, previousScan }) {
@@ -32,7 +31,9 @@ export default function ScanComparisonModal({ isOpen, onClose, currentScan, prev
           </div>
 
           <button
+            type="button"
             onClick={onClose}
+            aria-label="Close comparison modal"
             className="p-2 text-slate-400 hover:text-slate-700 dark:hover:text-white rounded-lg transition"
           >
             <X className="w-5 h-5" />

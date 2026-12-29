@@ -6,11 +6,14 @@ coordinates in upright image space before engine rotation remapping.
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
+
+logger = logging.getLogger("netq.ocr.roi")
 
 STATUTORY_ANCHOR_RE = re.compile(
     r"(?:"
@@ -241,13 +244,29 @@ def recover_dot_matrix_regions(
     src_gray: np.ndarray,
     lines: List[Dict[str, Any]],
     run_ocr_fn: Callable[[np.ndarray, int], Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]],
+    *,
+    scan_id: str = "",
+    image_id: str = "",
+    image_type: str = "",
 ) -> List[Dict[str, Any]]:
     """
     Detect neighboring value columns next to statutory anchor clusters and run
     fast MORPH_BLACKHAT dot-matrix enhancement on small ROI crops.
     Returns recovered ROI lines in upright coordinates (without mutating or fabricating text).
     """
+    if src_gray is None or src_gray.size == 0:
+        return []
     img_h, img_w = src_gray.shape[:2]
+    if img_h < 20 or img_w < 20:
+        logger.warning(
+            "ROI_SKIPPED_SMALL_SOURCE scanId=%s imageId=%s imageType=%s dims=%sx%s",
+            scan_id or "-",
+            image_id or "-",
+            image_type or "-",
+            img_w,
+            img_h,
+        )
+        return []
     clusters = _cluster_anchor_lines(lines)
     if not clusters:
         return []
@@ -285,6 +304,18 @@ def recover_dot_matrix_regions(
         crop_y1 = band_y0 + min(band.shape[0], vy + vh + pad)
         sub = src_gray[crop_y0:crop_y1, crop_x0:crop_x1]
         if sub.size == 0 or sub.shape[0] < 10 or sub.shape[1] < 20:
+            logger.warning(
+                "ROI_CROP_SKIPPED_TOO_SMALL scanId=%s imageId=%s imageType=%s source=%sx%s crop=(x=%s,y=%s,w=%s,h=%s)",
+                scan_id or "-",
+                image_id or "-",
+                image_type or "-",
+                img_w,
+                img_h,
+                crop_x0,
+                crop_y0,
+                max(0, crop_x1 - crop_x0),
+                max(0, crop_y1 - crop_y0),
+            )
             continue
 
         scale = max(
@@ -295,6 +326,22 @@ def recover_dot_matrix_regions(
         border = 28
         up_b = cv2.copyMakeBorder(
             up, border, border, border, border, cv2.BORDER_CONSTANT, value=int(np.median(up))
+        )
+        if up_b.shape[0] < 16 or up_b.shape[1] < 16:
+            continue
+        logger.info(
+            "ROI_CROP_OCR scanId=%s imageId=%s imageType=%s source=%sx%s crop=(x=%s,y=%s,w=%s,h=%s) ocrInput=%sx%s",
+            scan_id or "-",
+            image_id or "-",
+            image_type or "-",
+            img_w,
+            img_h,
+            crop_x0,
+            crop_y0,
+            int(sub.shape[1]),
+            int(sub.shape[0]),
+            int(up_b.shape[1]),
+            int(up_b.shape[0]),
         )
         bh = cv2.morphologyEx(
             up_b,

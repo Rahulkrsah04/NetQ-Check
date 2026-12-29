@@ -4,7 +4,7 @@
 // normalizes equivalent values before comparison, and flags genuine conflicts
 // ============================================================
 
-import { attachVisualEvidence } from '../evidence/evidenceMapperService.js';
+
 import { assessDeclarationValueQuality } from '../ocr/realOcrParser.js';
 
 /**
@@ -50,7 +50,7 @@ export function normalizeForEquivalence(val) {
   }
 
   // 3. Date normalization (e.g. "08/2026" == "08-2026" == "08.2026")
-  const dateMatch = str.match(/^(\d{1,2})[\/.\-](\d{2,4})(?:[\/.\-](\d{2,4}))?$/);
+  const dateMatch = str.match(/^(\d{1,2})[/.-](\d{2,4})(?:[/.-](\d{2,4}))?$/);
   if (dateMatch) {
     if (dateMatch[3]) {
       return `DATE_${dateMatch[1].padStart(2, '0')}_${dateMatch[2].padStart(2, '0')}_${dateMatch[3]}`;

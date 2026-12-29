@@ -22,7 +22,7 @@ if (typeof sessionStorage === 'undefined' || sessionStorage === null) {
 
 import { runRealOcrTestSuite } from '../src/services/__tests__/realOcr.test.js';
 
-runRealOcrTestSuite().then(({ passed, failed }) => {
+runRealOcrTestSuite().then(({  failed }) => {
   if (failed > 0) {
     process.exit(1);
   } else {

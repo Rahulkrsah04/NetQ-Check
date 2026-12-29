@@ -27,7 +27,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     OPENBLAS_NUM_THREADS=1 \
     TESSERACT_CMD=/usr/bin/tesseract \
     NETQ_FRONTEND_DIST=/app/dist \
-    NETQ_ENABLE_DEMO_AUTH=true \
+    NETQ_ENABLE_DEMO_AUTH=false \
     PORT=5001
 
 RUN apt-get update \

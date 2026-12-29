@@ -13,7 +13,9 @@ function getInitialTheme() {
     if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
       return 'dark';
     }
-  } catch (_) {}
+  } catch {
+    // Ignore localStorage access restriction
+  }
   return 'light';
 }
 
@@ -35,7 +37,9 @@ export function ThemeProvider({ children }) {
         if (saved !== 'light' && saved !== 'dark') {
           setThemeState(e.matches ? 'dark' : 'light');
         }
-      } catch (_) {}
+      } catch {
+        // Ignore storage errors during system theme listener
+      }
     };
     media.addEventListener?.('change', onSystemChange);
     return () => media.removeEventListener?.('change', onSystemChange);
@@ -46,7 +50,9 @@ export function ThemeProvider({ children }) {
     setThemeState(normalized);
     try {
       localStorage.setItem(THEME_STORAGE_KEY, normalized);
-    } catch (_) {}
+    } catch {
+      // Ignore storage write restriction
+    }
   };
 
   const toggleTheme = () => {
@@ -67,6 +73,7 @@ export function ThemeProvider({ children }) {
   );
 }
 
+// eslint-disable-next-line react-refresh/only-export-components -- context hook and provider intentionally share the same module.
 export function useTheme() {
   const ctx = useContext(ThemeContext);
   if (!ctx) {

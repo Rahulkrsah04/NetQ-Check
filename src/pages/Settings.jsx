@@ -1,21 +1,31 @@
-﻿import { useState } from 'react';
-import { User, Bell, Shield, Database, Info, Save, ScrollText, UserCheck } from 'lucide-react';
+import { useState } from 'react';
+import { User, Bell, Shield, Database, Save, ScrollText, UserCheck } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import Button from '../components/ui/Button';
 import { useAuth } from '../contexts/AuthContext';
+import { getUiPreferences, saveUiPreferences } from '../services/preferences/uiPreferences';
 import toast from 'react-hot-toast';
 
 export default function Settings() {
   const { user, switchRole, checkRole, canSwitchRole, getPermittedTargetRoles, ROLES } = useAuth();
-  const [ocrProvider, setOcrProvider] = useState('mock');
-  const [notifications, setNotifications] = useState(true);
+  const initialPrefs = getUiPreferences();
+  const [ocrProvider, setOcrProvider] = useState(initialPrefs.defaultOcrEngine);
+  const [notifications, setNotifications] = useState(initialPrefs.nonComplianceAlerts);
   const [saving, setSaving] = useState(false);
 
-  const handleSave = async () => {
+  const handleSave = () => {
     setSaving(true);
-    await new Promise(r => setTimeout(r, 600));
-    setSaving(false);
-    toast.success('Platform configuration saved successfully');
+    try {
+      const saved = saveUiPreferences({
+        defaultOcrEngine: ocrProvider,
+        nonComplianceAlerts: notifications,
+      });
+      setOcrProvider(saved.defaultOcrEngine);
+      setNotifications(saved.nonComplianceAlerts);
+      toast.success('Platform preferences saved cleanly');
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -119,7 +129,7 @@ export default function Settings() {
 
             {/* Regulatory prototype boundary notice */}
             <div className="mt-3 pt-2.5 border-t border-[var(--color-border)] text-[10px] text-[var(--text-secondary)] leading-normal">
-              Notice: Prototype role-based access control enforces client routing boundaries. In production deployment, all statutory permissions and records are verified by authoritative backend services.
+              Notice: Authority roles and statutory permissions are verified server-side via signed JWT sessions on the Flask API.
             </div>
           </div>
         </div>
@@ -144,22 +154,21 @@ export default function Settings() {
         <div className="card">
           <div className="flex items-center gap-2 mb-4">
             <Database className="w-4 h-4 text-[#0F766E] dark:text-[#2DD4BF]" />
-            <h2 className="section-title text-sm">OCR Vision & Extraction Configuration</h2>
+            <h2 className="section-title text-sm">OCR Vision &amp; Extraction Configuration</h2>
           </div>
           <div>
-            <label className="form-label">Active OCR Provider Engine</label>
+            <label htmlFor="ocr-provider-select" className="form-label">Default OCR Pipeline Engine</label>
             <select
               id="ocr-provider-select"
               className="form-input text-xs"
               value={ocrProvider}
               onChange={e => setOcrProvider(e.target.value)}
             >
-              <option value="mock">Mock Vision Engine (Development / Testing)</option>
-              <option value="tesseract">Tesseract.js WASM Engine (Client-side)</option>
-              <option value="google-vision">Google Cloud Vision API (Enterprise Production)</option>
+              <option value="python_opencv">Python OCR + OpenCV Pipeline (Recommended)</option>
+              <option value="browser_js">Browser Canvas (JS) + Tesseract.js (Client-side)</option>
             </select>
             <p className="text-xs text-[var(--text-secondary)] mt-1.5">
-              Configured for automated declaration parsing under Legal Metrology (Packaged Commodities) Rules, 2011.
+              Sets the default preprocessing &amp; OCR engine pre-selected on the Scan Product workspace.
             </p>
           </div>
         </div>
@@ -170,18 +179,21 @@ export default function Settings() {
             <Bell className="w-4 h-4 text-[#0F766E] dark:text-[#2DD4BF]" />
             <h2 className="section-title text-sm">Compliance Notifications</h2>
           </div>
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-4">
             <div>
               <div className="text-sm font-medium text-[var(--text-primary)]">Non-Compliance Alerts</div>
-              <div className="text-xs text-[var(--text-secondary)]">Trigger instant alert when mandatory declarations are missing</div>
+              <div className="text-xs text-[var(--text-secondary)]">Trigger alert notification when evaluated products are flagged Non-Compliant</div>
             </div>
             <button
+              type="button"
+              role="switch"
+              aria-checked={notifications}
+              aria-label="Toggle Non-Compliance Alerts"
               id="notifications-toggle"
               onClick={() => setNotifications(!notifications)}
-              className={`w-10 h-5.5 rounded-full transition-colors relative ${notifications ? 'bg-[#0F766E]' : 'bg-[var(--color-border)]'}`}
-              style={{ height: '22px' }}
+              className={`w-11 h-6 rounded-full transition-colors relative flex-shrink-0 ${notifications ? 'bg-[#0F766E]' : 'bg-slate-300 dark:bg-slate-700'}`}
             >
-              <span className={`absolute top-0.5 w-4 h-4 bg-[var(--text-primary)] rounded-full shadow transition-transform ${notifications ? 'translate-x-5' : 'translate-x-0.5'}`} />
+              <span className={`absolute top-0.5 left-0.5 w-5 h-5 bg-white rounded-full shadow transition-transform ${notifications ? 'translate-x-5' : 'translate-x-0'}`} />
             </button>
           </div>
         </div>
@@ -195,11 +207,11 @@ export default function Settings() {
           <div className="space-y-2 text-xs">
             <div className="flex justify-between py-2 border-b border-[var(--color-border)]">
               <span className="text-[var(--text-secondary)]">Repository Mode</span>
-              <span className="text-[var(--text-primary)] font-bold">Local Repository Adapter (Phase 4 Ready)</span>
+              <span className="text-[var(--text-primary)] font-bold">Flask REST API + SQLite (Single Source of Truth)</span>
             </div>
             <div className="flex justify-between py-2 border-b border-[var(--color-border)]">
-              <span className="text-[var(--text-secondary)]">Firebase Migration Interface</span>
-              <span className="text-emerald-700 dark:text-emerald-300 font-semibold">Ready for Firebase Integration</span>
+              <span className="text-[var(--text-secondary)]">Image Evidence Storage</span>
+              <span className="text-emerald-700 dark:text-emerald-300 font-semibold">Server Filesystem + SHA-256 Verification</span>
             </div>
             <div className="flex justify-between py-2">
               <span className="text-[var(--text-secondary)]">Rule Engine Version</span>

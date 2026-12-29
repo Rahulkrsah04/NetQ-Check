@@ -1,37 +1,59 @@
-﻿// ============================================================
+// ============================================================
 // NetQ Check — Statutory Audit Trail Log Viewer
 // Full system audit log viewing & filtering for ADMIN and SUPERVISOR roles
 // ============================================================
 
-import React, { useState } from 'react';
-import { queryAuditLogs } from '../services/audit/auditService';
-import { ScrollText, Search, Filter, ShieldCheck, UserCheck, Calendar, Download } from 'lucide-react';
+import { useState, useEffect, useCallback } from 'react';
+import BackendErrorBanner from '../components/ui/BackendErrorBanner';
+import {
+  classifyBackendError,
+  fetchAuditLogsFromSQLite,
+} from '../services/compliance/pythonComplianceService';
+import { ScrollText, Search, ShieldCheck } from 'lucide-react';
 import { format } from 'date-fns';
 
 const ACTIONS = [
   'ALL',
   'LOGIN',
   'LOGOUT',
+  'REGISTER',
   'ROLE_SWITCHED',
-  'SCAN_CREATED',
-  'OCR_COMPLETED',
+  'INSPECTION_SAVED',
   'DATA_EDITED',
-  'ASSESSMENT_CREATED',
   'REPORT_GENERATED',
-  'PRODUCT_CREATED',
-  'PRODUCT_UPDATED',
+  'FOLLOWUP_UPDATED',
+  'FONT_CALIBRATION_SAVED',
+  'LOCALSTORAGE_MIGRATED',
 ];
 
 export default function AuditLogPage() {
   const [selectedAction, setSelectedAction] = useState('ALL');
   const [selectedEntityType, setSelectedEntityType] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
+  const [logs, setLogs] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [backendError, setBackendError] = useState(null);
 
-  const logs = queryAuditLogs({
-    action: selectedAction,
-    entityType: selectedEntityType,
-    search: searchQuery,
-  });
+  const loadAuditLogs = useCallback(async () => {
+    setLoading(true);
+    setBackendError(null);
+    try {
+      const items = await fetchAuditLogsFromSQLite({
+        action: selectedAction,
+        entityType: selectedEntityType,
+        search: searchQuery,
+      });
+      setLogs(items);
+    } catch (err) {
+      setBackendError(classifyBackendError(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [selectedAction, selectedEntityType, searchQuery]);
+
+  useEffect(() => {
+    loadAuditLogs();
+  }, [loadAuditLogs]);
 
   return (
     <div className="animate-fade-in space-y-6 max-w-6xl">
@@ -45,7 +67,7 @@ export default function AuditLogPage() {
             <ScrollText className="w-6 h-6 text-[#0F766E] dark:text-[#2DD4BF]" />
             Audit Trail Logs
           </h1>
-          <p className="page-desc">Immutable statutory activity logs for system operations and inspector actions</p>
+          <p className="page-desc">Recorded activity logs for system operations and inspector actions</p>
         </div>
         <div className="bg-[var(--bg-elevated)] border border-[var(--color-border)] text-[var(--text-primary)] font-mono text-xs px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1.5">
           <ShieldCheck className="w-4 h-4 text-[#0F766E] dark:text-[#2DD4BF]" />
@@ -97,6 +119,14 @@ export default function AuditLogPage() {
       </div>
 
       {/* Audit Logs Table */}
+      {backendError ? (
+        <BackendErrorBanner error={backendError} onRetry={loadAuditLogs} />
+      ) : loading ? (
+        <div className="card py-12 text-center space-y-2.5">
+          <div className="w-7 h-7 border-2 border-[#0F766E] border-t-transparent rounded-full animate-spin mx-auto" />
+          <p className="text-xs text-[var(--text-secondary)]">Loading statutory audit logs from SQLite...</p>
+        </div>
+      ) : (
       <div className="card">
         {logs.length === 0 ? (
           <div className="text-center py-12">
@@ -109,20 +139,20 @@ export default function AuditLogPage() {
             <table className="data-table text-xs">
               <thead>
                 <tr>
-                  <th>Audit ID</th>
-                  <th>Timestamp</th>
+                  <th className="hidden lg:table-cell">Audit ID</th>
+                  <th className="hidden sm:table-cell">Timestamp</th>
                   <th>User / Role</th>
                   <th>Action</th>
-                  <th>Target Entity</th>
-                  <th>Entity ID</th>
-                  <th>Metadata Context</th>
+                  <th className="hidden md:table-cell">Entity</th>
+                  <th className="hidden xl:table-cell">Entity ID</th>
+                  <th className="hidden 2xl:table-cell">Metadata Context</th>
                 </tr>
               </thead>
               <tbody>
                 {logs.map((log) => (
                   <tr key={log.auditId} className="hover:bg-[var(--bg-elevated)]/60">
-                    <td className="font-mono text-[var(--text-primary)] font-bold text-[11px]">{log.auditId}</td>
-                    <td className="text-[var(--text-secondary)] font-mono text-[11px]">
+                    <td className="hidden lg:table-cell font-mono text-[var(--text-primary)] font-bold text-[11px] whitespace-nowrap">{log.auditId}</td>
+                    <td className="hidden sm:table-cell text-[var(--text-secondary)] font-mono text-[11px] whitespace-nowrap">
                       {format(new Date(log.timestamp), 'dd MMM yyyy, HH:mm:ss')}
                     </td>
                     <td>
@@ -130,7 +160,7 @@ export default function AuditLogPage() {
                       <div className="text-[10px] text-[var(--text-secondary)] font-semibold">{log.userRole}</div>
                     </td>
                     <td>
-                      <span className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold border ${
+                      <span className={`inline-block px-2 py-0.5 rounded text-[10px] font-bold border whitespace-nowrap ${
                         log.action.includes('CREATED') || log.action === 'LOGIN' ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800/60' :
                         log.action.includes('LOGOUT') ? 'bg-[var(--bg-elevated)] text-[var(--text-secondary)] border-[var(--color-border)]' :
                         'bg-[#0F766E]/10 dark:bg-[#0F766E]/25 text-[var(--text-primary)] border-[#0F766E]/30 dark:border-[#2DD4BF]/35'
@@ -138,14 +168,14 @@ export default function AuditLogPage() {
                         {log.action}
                       </span>
                     </td>
-                    <td>
+                    <td className="hidden md:table-cell">
                       <span className="font-mono font-semibold text-[var(--text-primary)]">{log.entityType}</span>
                     </td>
-                    <td>
+                    <td className="hidden xl:table-cell">
                       <span className="font-mono text-[var(--text-secondary)] text-[11px]">{log.entityId}</span>
                     </td>
-                    <td>
-                      <pre className="text-[10px] font-mono text-[var(--text-secondary)] bg-[var(--bg-main)] p-1.5 rounded border border-[var(--color-border)] max-w-[260px] truncate">
+                    <td className="hidden 2xl:table-cell">
+                      <pre className="text-[10px] font-mono text-[var(--text-secondary)] bg-[var(--bg-main)] p-1.5 rounded border border-[var(--color-border)] max-w-[200px] truncate">
                         {JSON.stringify(log.metadata)}
                       </pre>
                     </td>
@@ -156,6 +186,7 @@ export default function AuditLogPage() {
           </div>
         )}
       </div>
+      )}
     </div>
   );
 }

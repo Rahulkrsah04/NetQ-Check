@@ -5,7 +5,7 @@
 
 import { runComplianceCheck } from '../complianceEngine.js';
 import { normalizeMRP, normalizeQuantity, normalizeDate } from '../normalization/dataNormalizer.js';
-import { getCategoryById, detectCategoryFromText } from '../ruleEngine/productCategories.js';
+import {  detectCategoryFromText } from '../ruleEngine/productCategories.js';
 
 export function runTestSuite() {
   const testResults = [];

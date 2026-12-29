@@ -4,7 +4,7 @@
 // ============================================================
 
 import { getCategoryById, detectCategoryFromText } from './ruleEngine/productCategories.js';
-import { getRuleSet, RULE_SET_VERSION, SEVERITY_LEVELS } from './ruleRepository/ruleRepository.js';
+import { getRuleSet, RULE_SET_VERSION } from './ruleRepository/ruleRepository.js';
 import { normalizeExtractedData } from './normalization/dataNormalizer.js';
 import { determineRuleApplicability } from './applicabilityEngine/applicabilityEngine.js';
 import { buildEvidenceMap, getConfidenceLevel } from './ruleEngine/evidenceMapper.js';

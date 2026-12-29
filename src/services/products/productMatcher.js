@@ -36,12 +36,12 @@ function calculateSimilarity(str1, str2) {
 }
 
 /**
- * Match incoming scan data against master product repository
- * @param {Object} scanData - Extracted or normalized OCR data
- * @returns {Array<Object>} List of matches sorted by confidence
+ * Score candidate product list against incoming scan declarations without requiring localStorage.
+ * @param {Object} scanData
+ * @param {Array<Object>} allProducts
+ * @returns {Array<Object>}
  */
-export function findMatchingProducts(scanData) {
-  const allProducts = getAllProducts();
+export function scoreProductMatches(scanData, allProducts = []) {
   if (!allProducts || allProducts.length === 0) return [];
 
   const targetName = scanData.productName || scanData.rawOCRData?.productName || '';
@@ -52,10 +52,10 @@ export function findMatchingProducts(scanData) {
   if (!targetName && !targetBrand && !targetManufacturer) return [];
 
   const scoredMatches = allProducts.map(product => {
-    let nameScore = calculateSimilarity(targetName, product.productName);
-    let brandScore = targetBrand && product.brand ? calculateSimilarity(targetBrand, product.brand) : 0;
-    let mfrScore = targetManufacturer && product.manufacturer ? calculateSimilarity(targetManufacturer, product.manufacturer) : 0;
-    let catMatch = targetCategory && product.categoryId && targetCategory === product.categoryId ? 0.2 : 0;
+    const nameScore = calculateSimilarity(targetName, product.productName || product.name);
+    const brandScore = targetBrand && product.brand ? calculateSimilarity(targetBrand, product.brand) : 0;
+    const mfrScore = targetManufacturer && product.manufacturer ? calculateSimilarity(targetManufacturer, product.manufacturer) : 0;
+    const catMatch = targetCategory && product.categoryId && targetCategory === product.categoryId ? 0.2 : 0;
 
     // Weighted match confidence score
     const totalConfidence = Math.min(1.0, (nameScore * 0.5) + (brandScore * 0.2) + (mfrScore * 0.2) + catMatch);
@@ -76,4 +76,13 @@ export function findMatchingProducts(scanData) {
   return scoredMatches
     .filter(m => m.confidence >= 0.45)
     .sort((a, b) => b.confidence - a.confidence);
+}
+
+/**
+ * Match incoming scan data against master product repository
+ * @param {Object} scanData - Extracted or normalized OCR data
+ * @returns {Array<Object>} List of matches sorted by confidence
+ */
+export function findMatchingProducts(scanData) {
+  return scoreProductMatches(scanData, getAllProducts());
 }

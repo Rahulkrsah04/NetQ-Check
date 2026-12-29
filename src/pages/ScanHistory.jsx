@@ -1,23 +1,22 @@
-﻿// ============================================================
+// ============================================================
 // NetQ Check — Inspection History Page
 // Real database query for scan history with multi-parameter search & filtering
 // ============================================================
 
-import React, { useState, useEffect, useCallback } from 'react';
-import { Link } from 'react-router-dom';
-import { Search, Filter, Eye, Download, History, PlusCircle, ArrowUpDown, Calendar, UserCheck, AlertCircle, RefreshCw, Database } from 'lucide-react';
+import { useState, useEffect, useCallback } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
+import { Search, Eye, Download, History, PlusCircle, ArrowUpDown, AlertCircle, RefreshCw, Database, LogIn, ShieldAlert } from 'lucide-react';
 import { StatusBadge } from '../components/ui/StatusBadge';
-import Button from '../components/ui/Button';
-import { searchScans } from '../services/repositories/scanRepository';
-import { getAssessmentByScanId, getAssessmentById } from '../services/repositories/assessmentRepository';
-import { getProductById } from '../services/repositories/productRepository';
 import { PRODUCT_CATEGORIES } from '../services/ruleEngine/productCategories';
 import { generatePDFReport } from '../services/reportService';
-import { saveReport } from '../services/repositories/reportRepository';
 import {
+  classifyBackendError,
+  clearMigratedLegacyBusinessStorage,
   fetchInspectionsFromSQLite,
   fetchInspectionDetailFromSQLite,
   migrateLegacyScansToSQLite,
+  readLegacyLocalStorageBundle,
+  recordReportInSQLite,
 } from '../services/compliance/pythonComplianceService';
 import { useAuth } from '../contexts/AuthContext';
 import { format } from 'date-fns';
@@ -34,7 +33,8 @@ export default function ScanHistory() {
   const [backendError, setBackendError] = useState(null);
   const [migrating, setMigrating] = useState(false);
 
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
+  const navigate = useNavigate();
 
   const loadInspections = useCallback(async () => {
     setLoading(true);
@@ -47,7 +47,7 @@ export default function ScanHistory() {
       });
       setInspections(items);
     } catch (err) {
-      setBackendError(err?.message || 'Unable to load inspection history from SQLite backend.');
+      setBackendError(classifyBackendError(err));
     } finally {
       setLoading(false);
     }
@@ -57,39 +57,23 @@ export default function ScanHistory() {
     loadInspections();
   }, [loadInspections]);
 
-  const legacyScansCount = (() => {
-    try {
-      const raw = searchScans({});
-      return Array.isArray(raw) ? raw.length : 0;
-    } catch {
-      return 0;
-    }
-  })();
+  const [legacyBundle, setLegacyBundle] = useState(() => readLegacyLocalStorageBundle());
+  const legacyScansCount = legacyBundle.scans.length;
 
   const handleMigrateLegacy = async () => {
     setMigrating(true);
     try {
-      const legacyScans = searchScans({});
-      const legacyProducts = [];
-      const legacyAssessments = [];
-      const seenProd = new Set();
-
-      legacyScans.forEach((s) => {
-        if (s.productId && !seenProd.has(s.productId)) {
-          seenProd.add(s.productId);
-          const p = getProductById(s.productId);
-          if (p) legacyProducts.push(p);
-        }
-        const a = getAssessmentByScanId(s.scanId) || getAssessmentById(s.assessmentId);
-        if (a) legacyAssessments.push(a);
-      });
-
+      const bundle = readLegacyLocalStorageBundle();
       const res = await migrateLegacyScansToSQLite({
-        products: legacyProducts,
-        scans: legacyScans,
-        assessments: legacyAssessments,
-        actor: { userName: user?.name || 'Inspector', userRole: user?.role || 'INSPECTOR' },
+        products: bundle.products,
+        scans: bundle.scans,
+        assessments: bundle.assessments,
+        reports: bundle.reports,
+        auditLogs: bundle.auditLogs,
+        actor: { userName: user?.displayName || user?.name || 'Officer', userRole: user?.role || 'INSPECTOR' },
       });
+      clearMigratedLegacyBusinessStorage();
+      setLegacyBundle(readLegacyLocalStorageBundle());
       toast.success(`Migrated ${res.migratedScans} scan(s) to SQLite (${res.skippedScans} skipped).`);
       await loadInspections();
     } catch (err) {
@@ -129,12 +113,12 @@ export default function ScanHistory() {
         audit: assessment,
       });
 
-      saveReport({
+      await recordReportInSQLite({
         assessmentId: assessment?.assessmentId || scan.assessmentId,
         scanId: scan.scanId,
         productId: product?.productId || scan.productId,
         title: `Inspection Report - ${scan.scanId}`,
-      }, user);
+      });
 
       toast.success(`Report saved & downloaded: ${filename}`);
     } catch (err) {
@@ -154,7 +138,7 @@ export default function ScanHistory() {
           <p className="page-desc">{sortedScans.length} total inspections recorded in platform</p>
         </div>
         <div className="flex items-center gap-2">
-          {legacyScansCount > 0 && (
+          {legacyScansCount > 0 && (user?.role === 'ADMIN' || user?.role === 'SUPERVISOR') && (
             <button
               onClick={handleMigrateLegacy}
               disabled={migrating}
@@ -236,16 +220,41 @@ export default function ScanHistory() {
         ) : backendError ? (
           <div className="p-4 rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 flex items-center justify-between gap-3">
             <div className="flex items-start gap-2.5 text-xs text-red-800 dark:text-red-200">
-              <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 flex-shrink-0 mt-0.5" />
+              {backendError.kind === 'forbidden' ? (
+                <ShieldAlert className="w-4 h-4 text-red-600 dark:text-red-400 flex-shrink-0 mt-0.5" />
+              ) : (
+                <AlertCircle className="w-4 h-4 text-red-600 dark:text-red-400 flex-shrink-0 mt-0.5" />
+              )}
               <div>
-                <p className="font-semibold">SQLite Backend Unavailable</p>
-                <p className="mt-0.5">{backendError}</p>
+                <p className="font-semibold">
+                  {backendError.kind === 'auth' || backendError.kind === 'forbidden'
+                    ? backendError.title
+                    : 'SQLite Backend Unavailable'}
+                </p>
+                <p className="mt-0.5">{backendError.message}</p>
               </div>
             </div>
-            <button onClick={loadInspections} className="btn btn-secondary btn-sm flex items-center gap-1 text-xs">
-              <RefreshCw className="w-3.5 h-3.5" />
-              Retry
-            </button>
+            {backendError.kind === 'auth' ? (
+              <button
+                onClick={() => {
+                  logout();
+                  navigate('/login');
+                }}
+                className="btn btn-primary btn-sm flex items-center gap-1 text-xs whitespace-nowrap"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                Sign In Again
+              </button>
+            ) : backendError.kind === 'forbidden' ? (
+              <Link to="/dashboard" className="btn btn-secondary btn-sm text-xs whitespace-nowrap">
+                Dashboard
+              </Link>
+            ) : (
+              <button onClick={loadInspections} className="btn btn-secondary btn-sm flex items-center gap-1 text-xs whitespace-nowrap">
+                <RefreshCw className="w-3.5 h-3.5" />
+                Retry
+              </button>
+            )}
           </div>
         ) : sortedScans.length === 0 ? (
           <div className="text-center py-12">
@@ -258,13 +267,13 @@ export default function ScanHistory() {
             <table className="data-table text-xs">
               <thead>
                 <tr>
-                  <th>Inspection ID</th>
+                  <th className="hidden 2xl:table-cell">Inspection ID</th>
                   <th>Product</th>
-                  <th>Category</th>
-                  <th>Inspector</th>
-                  <th>Date</th>
+                  <th className="hidden lg:table-cell">Category</th>
+                  <th className="hidden 2xl:table-cell">Inspector</th>
+                  <th className="hidden md:table-cell">Date</th>
                   <th>Status</th>
-                  <th>Issues / Summary</th>
+                  <th className="hidden xl:table-cell">Issues / Summary</th>
                   <th>Action</th>
                 </tr>
               </thead>
@@ -278,31 +287,32 @@ export default function ScanHistory() {
 
                   return (
                     <tr key={scan.scanId} className="hover:bg-[var(--bg-elevated)]/60">
-                      <td className="font-mono text-[var(--text-primary)] font-bold">{scan.scanId}</td>
+                      <td className="hidden 2xl:table-cell font-mono text-[var(--text-primary)] font-bold whitespace-nowrap">{scan.scanId}</td>
                       <td>
                         <div className="font-bold text-[var(--text-primary)] line-clamp-1">{productName}</div>
+                        <div className="text-[10px] font-mono text-[var(--text-secondary)] 2xl:hidden">{scan.scanId}</div>
                         {scan.productId && (
                           <Link to={`/products/${scan.productId}`} className="text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:underline">
                             View Timeline
                           </Link>
                         )}
                       </td>
-                      <td>
-                        <span className="text-[11px] font-semibold text-[var(--text-secondary)] bg-[var(--bg-elevated)] border border-[var(--color-border)] px-2 py-0.5 rounded">
+                      <td className="hidden lg:table-cell">
+                        <span className="text-[11px] font-semibold text-[var(--text-secondary)] bg-[var(--bg-elevated)] border border-[var(--color-border)] px-2 py-0.5 rounded whitespace-nowrap">
                           {scan.category}
                         </span>
                       </td>
-                      <td className="text-[var(--text-primary)] font-medium">
+                      <td className="hidden 2xl:table-cell text-[var(--text-primary)] font-medium">
                         {scan.scannedBy || 'Inspector'}
                       </td>
-                      <td className="text-[var(--text-secondary)]">
+                      <td className="hidden md:table-cell text-[var(--text-secondary)] whitespace-nowrap">
                         {format(new Date(scan.createdAt), 'dd MMM yyyy')}
                         <div className="text-[10px] text-[var(--text-secondary)]/70">{format(new Date(scan.createdAt), 'HH:mm')}</div>
                       </td>
                       <td>
                         <StatusBadge status={status} size="sm" />
                       </td>
-                      <td>
+                      <td className="hidden xl:table-cell">
                         {scan.summary ? (
                           <div className="text-[11px] space-y-0.5">
                             {failedCount > 0 && (
@@ -320,7 +330,7 @@ export default function ScanHistory() {
                         )}
                       </td>
                       <td>
-                        <div className="flex items-center gap-2">
+                        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-1 sm:gap-2">
                           <Link
                             to={`/result/${scan.assessmentId || scan.scanId}`}
                             className="btn btn-secondary btn-sm text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-elevated)]"

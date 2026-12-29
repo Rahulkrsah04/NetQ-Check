@@ -13,6 +13,7 @@ from .noise_guard import (
     has_suspicious_clipped_onset,
     is_non_price_identifier,
     safe_contextual_clean,
+    safe_parse_float,
 )
 
 COMMODITY_KEYWORD_RE = re.compile(
@@ -112,8 +113,8 @@ def extract_mrp(text: str) -> Dict[str, Any]:
     for m in pkg_matches:
         raw_d = m.group(1)
         norm_d, had_zero_fix = _clean_currency_digits(raw_d)
-        val = float(norm_d.replace(",", ""))
-        if not is_non_price_identifier(norm_d, m.group(0)) and 0 < val < 100000:
+        val = safe_parse_float(norm_d)
+        if val is not None and not is_non_price_identifier(norm_d, m.group(0)) and 0 < val < 100000:
             distinct_pkg_amounts.add(round(val, 2))
             valid_pkg_matches.append((m, norm_d, val, had_zero_fix))
 
@@ -152,8 +153,8 @@ def extract_mrp(text: str) -> Dict[str, Any]:
                                 cand,
                                 re.IGNORECASE,
                             ):
-                                parsed_val = float(raw_digits.replace(",", ""))
-                                if 0 < parsed_val < 100000:
+                                parsed_val = safe_parse_float(raw_digits)
+                                if parsed_val is not None and 0 < parsed_val < 100000:
                                     cand_obj = {
                                         "packageMRP": f"₹{raw_digits}",
                                         "originalValue": f"{line}\n{cand_raw}",
@@ -193,8 +194,8 @@ def extract_mrp(text: str) -> Dict[str, Any]:
         for m in standalone_re.finditer(stripped_line):
             num_str, had_zero_fix = _clean_currency_digits(m.group(1))
             if not is_non_price_identifier(num_str, stripped_line):
-                parsed_num = float(num_str.replace(",", ""))
-                if 0 < parsed_num < 100000:
+                parsed_num = safe_parse_float(num_str)
+                if parsed_num is not None and 0 < parsed_num < 100000:
                     standalone_matches.append(
                         {"fullMatch": m.group(0), "amount": parsed_num, "normDigits": num_str, "lineText": line, "uncertain": had_zero_fix}
                     )
@@ -225,8 +226,8 @@ def extract_mrp(text: str) -> Dict[str, Any]:
         original_value = multi_line_match["originalValue"]
         confidence = multi_line_match["confidence"]
         uncertain_correction = bool(multi_line_match.get("uncertain"))
-        if is_ecommerce and standalone_matches:
-            amt = float(multi_line_match["rawDigits"].replace(",", ""))
+        amt = safe_parse_float(multi_line_match.get("rawDigits"))
+        if is_ecommerce and standalone_matches and amt is not None:
             other = [m for m in standalone_matches if m["amount"] != amt]
             if other:
                 online_selling_price = f"₹{other[0]['amount']}"
@@ -296,14 +297,15 @@ def extract_net_quantity(text: str) -> Dict[str, Any]:
             return "L"
         if u in ("ml", "kg", "mg"):
             return u
-        if u in ("pcs", "pc", "pieces", "nos", "units", "unit"):
+        if u in ("pcs", "pc", "pieces", "nos", "units", "unit", "n"):
             return "pcs"
         return u
 
     boundary = r"(?=℮|[^a-z0-9-]|-(?!\d)|$)"
 
+    labeled_unit_pattern = r"(kg|g|gm|gms|gram|grams|ml|l|ltr|ltrs|litre|liter|litres|liters|mg|pcs|pc|pieces|nos|units|unit|n)"
     labeled_re = re.compile(
-        rf"(?:net\s*(?:qty|quantity|wt\.?|weight|vol\.?|volume|content\.?)|n\.?\s*w\.?|quantity|weight|volume|qty)[:\-\.\|]?\s*(\d+(?:\.\d+)?)\s*{unit_pattern}{boundary}",
+        rf"(?:net\s*(?:qty|quantity|wt\.?|weight|vol\.?|volume|content\.?)|n\.?\s*w\.?|quantity|weight|volume|qty)[:\-\.\|]?\s*(\d+(?:\.\d+)?)\s*{labeled_unit_pattern}{boundary}",
         re.IGNORECASE,
     )
     labeled_match = labeled_re.search(cleaned_text)
@@ -423,11 +425,11 @@ def extract_manufacturer(text: str) -> Dict[str, Any]:
         r"(?:(?:manufactured|mfd\.?|mfg\.?|marketed|mktd\.?|mkt\.?|packed|pkd\.?|imported|distributed|bottled|blended)"
         r"(?:\s*(?:&|and|\/|,)\s*(?:manufactured|mfd\.?|mfg\.?|marketed|mktd\.?|mkt\.?|packed|pkd\.?|imported|distributed|bottled|blended))*\s*(?:by|at)"
         r"|(?:mf[gqd]|mi[gq]|mit|mk[tdc])\.?\s*by(?=\s*[:\-]|\s+[A-Z])"
-        r"|(?:manufacturer|packer|importer|factory(?:\s*address)?|regd\.?\s*(?:office|off\.?)))[:\-]?\s*([^\n]+(?:\n[^\n]+){0,3})",
+        r"|(?:manufacturer|packer|importer|factory(?:\s*address)?|regd\.?\s*(?:office|off\.?)))[:\-]?\s*([^\n]+(?:\r?\n+[^\n]+){0,3})",
         re.IGNORECASE,
     )
     stop_line_re = re.compile(
-        r"^(?:country\s*of\s*origin|made\s*in|consumer\s*care|customer\s*care|toll\s*free|helpline|m\.?\s*r\.?\s*p|maximum\s*retail|net\s*(?:qty|quantity|wt|weight|vol)|best\s*before|use\s*by|date\s*of|(?:mfg|mfd|mkt|mfq|mit|mig|miq|mkc)\.?\s*by|packed\s*by|pkd\.?\s*by|manufactured\s*by|marketed\s*by|for\s*repacking|unit\s*sale\s*price|usp|fssai\s*lic(?:ense)?\s*no)",
+        r"^(?:country\s*of\s*origin|made\s*in|consumer\s*care|customer\s*care|toll\s*free|helpline|m\.?\s*r\.?\s*p|maximum\s*retail|net\s*(?:qty|quantity|wt|weight|vol)|best\s*before|use\s*(?:by|before)|date\s*of|(?:mfg|mfd|mkt|mfq|mit|mig|miq|mkc)\.?\s*by|packed\s*by|pkd\.?\s*by|manufactured\s*by|marketed\s*by|for\s*repacking|unit\s*sale\s*price|usp|fssai\s*lic(?:ense)?\s*no|month\s*(?:&|and)\s*year|batch|lot\s*no)",
         re.IGNORECASE,
     )
 
@@ -441,7 +443,7 @@ def extract_manufacturer(text: str) -> Dict[str, Any]:
             norm_ln = re.sub(r"^[^a-zA-Z0-9]+", "", ln).strip()
             if stop_line_re.match(norm_ln):
                 break
-            cleaned_ln = re.sub(r"\s*[|~]+\s*$", "", norm_ln).strip()
+            cleaned_ln = re.sub(r"\s*[|~]+\s*$", "", norm_ln).rstrip(",").strip()
             if cleaned_ln:
                 kept_lines.append(cleaned_ln)
 
@@ -522,11 +524,11 @@ def extract_dates(text: str) -> Dict[str, Dict[str, Any]]:
 
     date_pat = r"(\d{2}[\/.\-]\d{2}[\/.\-]\d{2,4}|\d{2}[\/.\-]\d{4}|\d{2}[\/.\-]\d{2}|[a-z]{3,9}\s*[\-,\/\s]?\s*\d{2,4})"
     mfg_re = re.compile(
-        rf"(?:date\s*of\s*(?:manufacture|mfg|packing|packaging|pac\s*kaging|pkg)|(?:mfg|mfd|manufactured|packed|packing|packaging|pac\s*kaging|pkd|pkg)\s*(?:date|on)?)\s*[:\-~\s]*{date_pat}",
+        rf"(?:(?:date|month\s*(?:&|and)\s*year)\s*of\s*(?:import|manufacture|mfg|packing|packaging|pac\s*kaging|pkg)|(?:mfg|mfd|manufactured|packed|packing|packaging|pac\s*kaging|pkd|pkg|import(?:ed)?)\.?\s*(?:date|on)?)\s*[:\-~\s]*{date_pat}",
         re.IGNORECASE,
     )
     exp_re = re.compile(
-        rf"(?:best\s*before|use\s*by|exp\.?\s*date|expiry\s*date|exp|expiry|bb)\s*[:\-~\s]*({date_pat[1:-1]}|\d+\s*(?:months?|days?|years?)\s*(?:from\s*(?:date\s*of\s*)?(?:packaging|packing|pkg|manufacture|mfg|mfd))?)",
+        rf"(?:best\s*before|use\s*(?:by|before)|exp\.?\s*date|expiry\s*date|exp|expiry|bb)\s*[:\-~\s]*({date_pat[1:-1]}|\d+\s*(?:months?|days?|years?)\s*(?:from\s*(?:date\s*of\s*)?(?:packaging|packing|pkg|manufacture|mfg|mfd))?)",
         re.IGNORECASE,
     )
 
@@ -694,6 +696,28 @@ def extract_consumer_care(text: str) -> Dict[str, Any]:
     return {"value": None, "originalValue": None, "confidence": 0.0}
 
 
+def extract_batch_number(text: str) -> Dict[str, Any]:
+    """Extract Batch / Lot number declarations (e.g. Batch No: GP-402, Lot No: SS-991, B.No. ABC12)."""
+    if not text or not isinstance(text, str):
+        return {"value": None, "originalValue": None, "confidence": 0.0}
+
+    m = re.search(
+        r"(?:batch\s*(?:no\.?|number|id)?|lot\s*(?:no\.?|number)|b\.?\s*no\.?)\s*[:\-]?\s*([A-Z0-9][A-Z0-9\-\/]{1,24})",
+        text,
+        re.IGNORECASE,
+    )
+    if m and m.group(1):
+        code = m.group(1).strip()
+        if any(ch.isdigit() for ch in code) or len(code) >= 3:
+            full_decl = re.sub(r"\s+", " ", m.group(0)).strip()
+            return {
+                "value": full_decl,
+                "originalValue": full_decl,
+                "confidence": 0.88,
+            }
+    return {"value": None, "originalValue": None, "confidence": 0.0}
+
+
 def extract_country_of_origin(text: str) -> Dict[str, Any]:
     """Extract Country of Origin (single-line bounded)."""
     if not text or not isinstance(text, str):
@@ -758,7 +782,7 @@ def extract_product_name_and_brand(text: str) -> Dict[str, Dict[str, Any]]:
                 bool(re.match(r"^[a-zA-Z]{3,}$", stripped))
                 and bool(re.search(r"[aeiouy]", stripped, re.IGNORECASE))
                 and not re.search(r"[bcdfghjklmnpqrstvwxz]{5,}", stripped, re.IGNORECASE)
-            ) or bool(re.match(r"^(?:mp|1l|\d+(?:g|kg|ml|l))$", stripped, re.IGNORECASE))
+            ) or bool(re.match(r"^(?:mp|1l|\d+(?:\.\d+)?(?:g|kg|ml|l))$", stripped, re.IGNORECASE))
             if is_valid:
                 valid_words.append(stripped)
             else:
@@ -828,7 +852,7 @@ def extract_product_name_and_brand(text: str) -> Dict[str, Dict[str, Any]]:
             1
             for w in words
             if not re.match(r"^[a-zA-Z]{2,}[®™©.,-]*$", w)
-            and not re.match(r"^\d+(?:g|kg|ml|l)$", w, re.IGNORECASE)
+            and not re.match(r"^\d+(?:\.\d+)?(?:g|kg|ml|l)$", w, re.IGNORECASE)
         )
         clipped_count = sum(1 for w in words if has_suspicious_clipped_onset(w))
         score = 50 - min(idx * 4, 24) - stray * 12 - clipped_count * 30
@@ -852,7 +876,10 @@ def extract_product_name_and_brand(text: str) -> Dict[str, Dict[str, Any]]:
         is_title_case = (
             2 <= len(words) <= 5
             and has_lowercase_words
-            and all(re.match(r"^[A-Z][a-zA-Z0-9&'.-]{2,}$", w) for w in words)
+            and all(
+                re.match(r"^(?:[A-Z][a-zA-Z0-9&'.-]{2,}|\d+(?:\.\d+)?(?:g|kg|ml|l))$", w, re.IGNORECASE)
+                for w in words
+            )
         )
 
         if has_comm or has_brand or (is_title_case and best["score"] >= 55):

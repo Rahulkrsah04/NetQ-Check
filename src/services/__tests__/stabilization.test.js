@@ -49,7 +49,6 @@ import {
 } from '../repositories/productRepository.js';
 import {
   sanitizeScanImages,
-  createScan,
 } from '../repositories/scanRepository.js';
 import {
   detectBarcodes,
@@ -343,7 +342,7 @@ export async function runStabilizationTestSuite() {
   assert(blobProduct.image === 'data:image/jpeg;base64,safeSerializedPreview', 'saveProduct replaces transient blob URL with serialized previewDataUrl');
 
   // Test 24: getProductById sanitizes legacy blob URL records
-  const legacyBlobProduct = saveProduct({
+  saveProduct({
     productId: 'PRD-TEST-LEGACY-BLOB',
     productName: 'Legacy Expired Product',
     image: 'blob:http://localhost:5173/old-expired-token',
@@ -441,7 +440,7 @@ export async function runStabilizationTestSuite() {
   let didCrash = false;
   try {
     savedItem = testAdapter.save({ id: 'TEST-QUOTA-01', name: 'Item Saved Safely' }, 'id');
-  } catch (err) {
+  } catch {
     didCrash = true;
   }
   assert(didCrash === false, 'StorageAdapter.save catches QuotaExceededError without crashing');
