@@ -1060,6 +1060,19 @@ export function extractProductNameAndBrand(text, imageType = 'Front Label') {
     }
   }
 
+  // Recover a clean front-label commodity name from an explicit pack-size suffix.
+  // Preserve the original OCR evidence; do not mark the recovered title verified.
+  if (isFront) {
+    for (const raw of rawLines) {
+      const sizedTitle = raw.match(/^([A-Za-z]{2,}(?:\s+[A-Za-z]{2,}){0,5})\s+[-–—]\s*(?:[1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*)\s*(?:kg|g|gm|grams?|ml|l|litres?|liters?)$/i);
+      if (!sizedTitle || isNonProductIdentityLine(raw)) continue;
+      const name = cleanTitle(sizedTitle[1]);
+      if (identityCommodity.test(name) && !isNoiseOrChromeLine(name) && !/\b(?:get|free|extra|save|offer|net|weight|quantity|per|serving|contains?)\b/i.test(name)) {
+        candidates.push({ name, original: raw, score: 110, confidence: 0.78, repaired: true });
+      }
+    }
+  }
+
   // 1. Check inline brand/product mentions inside sentences (e.g. "3 | Tata Salt is made with...", "nd Tata Salt is made with...")
   for (const rawLine of rawLines) {
     const inlineMatch = rawLine.match(/\b([A-Z][a-zA-Z0-9&'.-]{1,18}(?:\s+[A-Z][a-zA-Z0-9&'.-]{1,18}){1,3})\s+(?:is\s+made\s+with|provides|contains|'s\s+recyclable)\b/);

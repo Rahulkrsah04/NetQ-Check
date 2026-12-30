@@ -300,6 +300,10 @@ export async function runRealOcrTestSuite() {
   assert(mixedPrice.packageMRP === '₹55.00', 'Parenthesized damaged USP cannot replace the printed package price');
   // Regression: label evidence, not guessed words, must identify a product.
   const noisyIdentity = 'giotelN kote in dal, egg, wheat, milk\n1, at, 12%, Patanjali Foods Limited';
+  const sizeTitle = extractProductNameAndBrand('JEERA - 200g');
+  assert(sizeTitle.productName.value === 'JEERA' && sizeTitle.productName.originalValue === 'JEERA - 200g' && sizeTitle.productName.manualVerificationRequired, 'Front label pack size separated while preserving evidence and review');
+  assert(extractProductNameAndBrand('Ingredients: JEERA - 200g').productName.value === null, 'Ingredient quantity not promoted to product identity');
+  assert(extractProductNameAndBrand('JEERA - 200g', 'Back Label').productName.value === null, 'Pack-size recovery restricted to front labels');
   const noisyResult = extractProductNameAndBrand(noisyIdentity, 'Back Label');
   assert(noisyResult.productName.value === null && noisyResult.brand.value === null, 'Nutrition and allergen fragments cannot become product or brand');
   const noisyCompany = extractManufacturer(noisyIdentity);

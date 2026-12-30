@@ -7,6 +7,7 @@
 
 import assert from 'node:assert/strict';
 import zlib from 'node:zlib';
+import { getDisplayValue, findResultEvidenceImage } from '../resultDisplay.js';
 import {
   buildUnifiedPdfDeclarations,
   createPDFReportDocument,
@@ -219,6 +220,28 @@ await test('3. Manual correction propagates through summary & checklist in PDF',
 
   const pdfText = extractReadableTextFromPdfBuffer(Buffer.from(pdf.output('arraybuffer')));
   assert(pdfText.includes('Everest Turmeric Powder [Verified]'));
+});
+
+await test('4. Result summary never resurrects rejected or missing OCR', () => {
+  const rejected = { value: null, normalizedValue: null, originalValue: 'JEERA - 200g', rejectedAsNoise: true, status: 'REJECTED_NOISE' };
+  assert.equal(getDisplayValue(rejected, ''), '');
+  assert.equal(getDisplayValue({ ...rejected, value: 'stale', normalizedValue: 'stale' }), '—');
+  assert.equal(getDisplayValue({ status: 'NOT_DETECTED', originalValue: 'stale' }), '—');
+  assert.equal(getDisplayValue({ value: '200g', normalizedValue: '200 g', status: 'DETECTED' }), '200 g');
+  assert.equal(getDisplayValue({ value: 'Jeera', originalValue: 'old', status: 'MANUALLY_VERIFIED' }), 'Jeera');
+  assert.equal(getDisplayValue('New Packaged Commodity'), 'New Packaged Commodity');
+});
+
+await test('5. Result evidence resolves the exact image before label type', () => {
+  const first = { imageId: 'saved-1', logicalImageId: 'original-1', imageType: 'Front Label' };
+  const second = { imageId: 'saved-2', logicalImageId: 'original-2', imageType: 'Front Label' };
+  const back = { imageId: 'saved-3', imageType: 'Back Label' };
+  const images = [first, second, back];
+  assert.equal(findResultEvidenceImage(images, 'saved-2', 'Front Label'), second);
+  assert.equal(findResultEvidenceImage(images, 'original-2', 'Front Label'), second);
+  assert.equal(findResultEvidenceImage(images, 'missing', 'Front Label'), undefined);
+  assert.equal(findResultEvidenceImage(images, null, 'Front Label'), undefined);
+  assert.equal(findResultEvidenceImage(images, null, 'Back Label'), back);
 });
 
 console.log(`Phase 10I Results: ${passed}/${passed + failed} Passed`);
