@@ -6,6 +6,7 @@ import InspectionReviewPanel, { EditableExportButtons } from '../components/insp
 import EvidenceViewer from '../components/evidence/EvidenceViewer';
 import { generatePDFReport } from '../services/reportService';
 import { buildUnifiedPdfDeclarations } from '../services/reportService';
+import { getDisplayValue, findResultEvidenceImage } from '../services/resultDisplay';
 import { calculateEvidenceCoverage } from '../services/evidence/evidenceMapperService';
 import { resolvePersistentImageUrl } from '../services/evidence/imageLifecycleStore';
 import { clearActiveScanSession } from '../services/inspection/scanSessionService';
@@ -20,31 +21,6 @@ import { useAuth } from '../contexts/AuthContext';
 import { format } from 'date-fns';
 import { useEffect, useState, useCallback } from 'react';
 import toast from 'react-hot-toast';
-
-/**
- * Safely extracts a renderable display string from declaration values,
- * supporting legacy string values, structured OCR objects ({ value, confidence }),
- * null, undefined, empty strings, and missing fields.
- */
-function getDisplayValue(field, fallback = '—') {
-  if (field === null || field === undefined) return fallback;
-
-  if (typeof field === 'object') {
-    if (field.value !== null && field.value !== undefined && String(field.value).trim() !== '') {
-      return String(field.value).trim();
-    }
-    if (field.normalizedValue !== null && field.normalizedValue !== undefined && String(field.normalizedValue).trim() !== '') {
-      return String(field.normalizedValue).trim();
-    }
-    if (field.originalValue !== null && field.originalValue !== undefined && String(field.originalValue).trim() !== '') {
-      return String(field.originalValue).trim();
-    }
-    return fallback;
-  }
-
-  const str = String(field).trim();
-  return str !== '' ? str : fallback;
-}
 
 export default function ComplianceResult() {
   const { id } = useParams();
@@ -160,15 +136,17 @@ export default function ComplianceResult() {
     // Resolve matching image URL for Front / Back label with durable fallback after navigation or reload
     const targetId = res.evidence?.imageId || res.sourceImageId || fieldData?.evidence?.imageId || fieldData?.sourceImageId || null;
     const targetType = res.evidence?.imageType || res.sourceImageType || fieldData?.evidence?.imageType || fieldData?.sourceImageType || null;
-    const matched = availableImages.find(
-      img => (targetId && (img.imageId === targetId || img.logicalImageId === targetId)) || (targetType && img.imageType === targetType)
-    );
+    const matched = findResultEvidenceImage(availableImages, targetId, targetType);
     const candidateFromMatch = matched?.url || matched?.previewDataUrl || matched?.preview || (typeof matched === 'string' ? matched : null);
+    const evidenceUrl = candidateFromMatch || res.evidence?.imageUrl || res.imageUrl || fieldData?.evidence?.imageUrl;
     const itemImageUrl = resolvePersistentImageUrl({
       imageId: targetId,
-      candidateUrl: candidateFromMatch || res.evidence?.imageUrl || res.imageUrl || fieldData?.evidence?.imageUrl,
-      fallbackUrl: matched?.previewDataUrl || primaryImageFallback || imageUrl,
+      candidateUrl: evidenceUrl,
+      fallbackUrl: matched?.previewDataUrl || null,
     });
+    // A general product photo is useful context, but must not carry coordinates
+    // from an unresolvable or ambiguous evidence image.
+    const hasEvidenceImage = Boolean(itemImageUrl);
 
     const sourceLabel = res.evidence?.sourceLabel || res.evidence?.imageType || fieldData?.evidence?.sourceLabel || res.sourceLabel || 'Product Label';
 
@@ -178,13 +156,13 @@ export default function ComplianceResult() {
       normalizedValue: getDisplayValue(res.normalizedValue, '—'),
       confidence: typeof res.confidence === 'number' ? res.confidence : 0.95,
       sourceLabel: typeof sourceLabel === 'string' ? sourceLabel : 'Product Label',
-      imageUrl: itemImageUrl,
-      boundingBox: realBox, // null if no genuine coordinates exist
+      imageUrl: itemImageUrl || primaryImageFallback || imageUrl,
+      boundingBox: hasEvidenceImage ? realBox : null,
       status: res.status,
       ruleReference: typeof res.ruleReference === 'string' ? res.ruleReference : 'LM (PC) Rules, 2011',
       reason: typeof (res.reason || res.remarks) === 'string'
         ? (res.reason || res.remarks)
-        : (realBox ? 'Visual evidence verified from label image' : 'Visual evidence coordinates unavailable'),
+        : (hasEvidenceImage && realBox ? 'Visual evidence coordinates found on label image' : 'Visual evidence coordinates unavailable'),
     };
   });
 
@@ -276,7 +254,7 @@ export default function ComplianceResult() {
 
   const productName =
     getDisplayValue(extractedData?.productName, '') ||
-    getDisplayValue(product?.productName, '') ||
+    getDisplayValue(product?.productName || product?.name, '') ||
     getDisplayValue(scan?.productName, '') ||
     'Prepacked Commodity';
   const scanDate = scan?.createdAt || scan?.scanDate ? format(new Date(scan?.createdAt || scan?.scanDate), 'dd MMM yyyy, HH:mm') : format(new Date(), 'dd MMM yyyy, HH:mm');

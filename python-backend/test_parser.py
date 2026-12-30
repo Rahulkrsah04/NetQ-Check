@@ -203,6 +203,16 @@ class TestPythonDeclarationParser(unittest.TestCase):
         self.assertLessEqual(result["productName"]["confidence"], .42)
         self.assertTrue(result["productName"]["manualVerificationRequired"])
 
+    def test_front_title_with_pack_size_retains_review_and_evidence(self):
+        raw = "JEERA - 200g"
+        result = parse_ocr_declarations(raw, lines=[{"text": raw, "confidence": .91, "bbox": {"x": 8, "y": 12, "width": 57, "height": 7}}])
+        self.assertEqual(result["productName"]["value"], "JEERA")
+        self.assertEqual(result["productName"]["originalValue"], raw)
+        self.assertTrue(result["productName"]["manualVerificationRequired"])
+        self.assertIsNotNone(result["productName"]["boundingBox"])
+        self.assertIsNone(parse_ocr_declarations("Ingredients: JEERA - 200g")["productName"]["value"])
+        self.assertIsNone(parse_ocr_declarations("JEERA - 200g", source_image_type="Back Label")["productName"]["value"])
+
     def test_secondary_price_and_front_identity_priority(self):
         from parser.field_extractors import extract_mrp
         raw = "MRP; USP: oe\npi oe Gacrs. 0. 28-8)\nRs 55. 00(Rs. 0.289)"

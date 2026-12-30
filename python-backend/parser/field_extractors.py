@@ -872,6 +872,18 @@ def extract_product_name_and_brand(text: str, image_type: str = "Front Label") -
             candidates.append({"name":f"{clean} {nxt}","original":f"{raw}\n{raw_lines[idx+1]}","score":125,"confidence":.88,
                                "repaired":re.sub(r"\s+","",nxt.lower()) != re.sub(r"\s+","",raw_lines[idx+1].lower())})
 
+    # A front-label title can end in a pack size, e.g. JEERA - 200g.
+    # Recover only a clean, observed commodity name before an explicit separator;
+    # keep the full OCR line for coordinates and force manual review.
+    if is_front:
+        for raw in raw_lines:
+            sized_title = re.fullmatch(r"([A-Za-z]{2,}(?:\s+[A-Za-z]{2,}){0,5})\s+[-–—]\s*(?:[1-9]\d*(?:\.\d+)?|0\.\d*[1-9]\d*)\s*(?:kg|g|gm|grams?|ml|l|litres?|liters?)", raw, re.IGNORECASE)
+            if not sized_title or is_non_product_identity_line(raw):
+                continue
+            name = clean_title(sized_title[1])
+            if identity_commodity.search(name) and not is_noise_line(name) and not re.search(r"\b(?:get|free|extra|save|offer|net|weight|quantity|per|serving|contains?)\b", name, re.IGNORECASE):
+                candidates.append({"name":name,"original":raw,"score":110,"confidence":.78,"repaired":True})
+
     for raw_ln in raw_lines:
         im = re.search(
             r"\b([A-Z][a-zA-Z0-9&'.-]{1,18}(?:\s+[A-Z][a-zA-Z0-9&'.-]{1,18}){1,3})\s+(?:is\s+made\s+with|provides|contains|'s\s+recyclable)\b",
