@@ -8,6 +8,7 @@ import re
 from typing import Any, Dict, List
 
 from .declaration_parser import ALL_DECLARATION_FIELDS
+from .confidence_evidence import corroborate_identity
 from .noise_guard import assess_declaration_value_quality, safe_parse_float
 
 CONFLICT_CHECK_FIELDS = {
@@ -70,11 +71,19 @@ def fuse_multi_image_declarations(image_results: List[Dict[str, Any]]) -> Dict[s
     field_sources: Dict[str, List[Dict[str, Any]]] = {}
     not_detected_meta: Dict[str, Dict[str, Any]] = {}
     rejected_candidates: List[Dict[str, Any]] = []
+    label_evidence: List[Dict[str, Any]] = []
 
     for scan in image_results:
         image_id = scan.get("sourceImageId") or scan.get("imageId") or "IMG-01"
         image_type = scan.get("sourceImageType") or scan.get("imageType") or "Front Label"
         extracted = scan.get("extractedData") or scan
+        identity_lines = (extracted.get("productName") or {}).get("identityEvidence") or []
+        if identity_lines:
+            label_evidence.append({
+                "sourceImageId": image_id,
+                "sourceImageType": image_type,
+                "lines": identity_lines,
+            })
 
         for key in ALL_DECLARATION_FIELDS:
             field_obj = extracted.get(key)
@@ -143,6 +152,11 @@ def fuse_multi_image_declarations(image_results: List[Dict[str, Any]]) -> Dict[s
             )
             continue
 
+        # Corroborate before ranking: a low-confidence front brand can then
+        # beat a weaker back-label candidate without changing the extracted text.
+        if key in ("productName", "brand"):
+            candidates = [corroborate_identity(key, c, label_evidence) for c in candidates]
+
         # Prefer Back Label for statutory details & higher confidence
         def rank_candidate(c: Dict[str, Any]) -> tuple:
             label_type = (c.get("sourceImageType") or "").lower()
@@ -179,7 +193,12 @@ def fuse_multi_image_declarations(image_results: List[Dict[str, Any]]) -> Dict[s
         else:
             winner["conflictDetected"] = False
 
+        winner.pop("identityEvidence", None)
         unified_data[key] = winner
+
+    # Identity excerpts are internal corroboration candidates, not declarations.
+    if "productName" in unified_data:
+        unified_data["productName"].pop("identityEvidence", None)
 
     return {
         "unifiedData": unified_data,

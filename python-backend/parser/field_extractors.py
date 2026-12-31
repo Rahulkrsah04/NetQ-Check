@@ -559,7 +559,7 @@ def extract_dates(text: str) -> Dict[str, Dict[str, Any]]:
         else {"value": None, "originalValue": None, "confidence": 0.0}
     )
     exp_res = (
-        {"value": norm_date(exp_m.group(1)), "originalValue": exp_m.group(0).strip(), "confidence": 0.90}
+        {"value": norm_date(exp_m.group(1)), "originalValue": exp_m.group(0).strip(), "confidence": 0.90, "dateEvidence": "explicit_label"}
         if exp_m
         else {"value": None, "originalValue": None, "confidence": 0.0}
     )
@@ -568,6 +568,12 @@ def extract_dates(text: str) -> Dict[str, Dict[str, Any]]:
         has_mfg_anchor = bool(re.search(r"(?:(?:pkg|mfg|mfd|packed|pkd)\s*\.?\s*date|date\s*:)", text, re.IGNORECASE))
         has_exp_anchor = bool(re.search(r"(?:use\s*by|best\s*before|exp(?:iry)?\s*\.?\s*date|by\s*date)", text, re.IGNORECASE))
         if has_mfg_anchor and has_exp_anchor:
+            # A bare "Date:" on its own row is allowed, but the expiry
+            # label itself must not count as a second manufacturing anchor.
+            has_distinct_mfg_anchor = bool(mfg_m or re.search(
+                r"(?im)^\s*(?:(?:pkg|mfg|mfd|packed|pkd)\s*\.?\s*date|date)\s*[:\-~]?\s*$",
+                text,
+            ))
             delimited_dates = []
             compact_dates = []
             seen_keys = set()
@@ -614,6 +620,7 @@ def extract_dates(text: str) -> Dict[str, Dict[str, Any]]:
                         "originalValue": latest[2],
                         "confidence": 0.72 if latest[3] else 0.80,
                         "uncertainCorrection": latest[3],
+                        "dateEvidence": "unique_delimited_pair" if has_distinct_mfg_anchor and len(delimited_dates) == 2 and not earliest[3] and not latest[3] and len(col_dates) == 2 else None,
                     }
 
     return {"manufactureDate": mfg_res, "expiryDate": exp_res}

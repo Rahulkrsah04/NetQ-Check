@@ -20,6 +20,7 @@ from .field_extractors import (
     extract_unit_sale_price,
 )
 from .noise_guard import assess_declaration_value_quality
+from .confidence_evidence import collect_identity_lines, expiry_context_strength
 
 ALL_DECLARATION_FIELDS = (
     "productName",
@@ -47,6 +48,7 @@ def _finalize_standard_field(
     not_detected_remark: str,
     multi_line_bbox: bool = False,
     force_manual_review: bool = False,
+    context_strength: float = 0.0,
 ) -> Dict[str, Any]:
     val = extracted.get("value")
     orig = extracted.get("originalValue")
@@ -80,6 +82,16 @@ def _finalize_standard_field(
 
     bbox, line_conf = resolve_field_evidence(lines, bbox_matcher, multi_line=multi_line_bbox)
     eff_conf = round(min(conf, line_conf), 4) if line_conf is not None else (min(conf, .69) if lines and field_key in {"productName", "brand", "manufacturer"} else conf)
+    confidence_evidence = None
+    if context_strength and line_conf is not None and .55 <= eff_conf < .75:
+        supported_conf = round(min(conf, eff_conf + (1 - eff_conf) * context_strength), 4)
+        if supported_conf >= .75:
+            confidence_evidence = {
+                "method": "validated_printed_date_context",
+                "originalConfidence": eff_conf,
+                "contextStrength": context_strength,
+            }
+            eff_conf = supported_conf
     quality = assess_declaration_value_quality(field_key, val, eff_conf)
     if not quality["isValid"]:
         return build_declaration_record(
@@ -112,6 +124,7 @@ def _finalize_standard_field(
         manual_verification_required=needs_review,
         rejection_reason=quality.get("reason"),
         remarks="Extracted from label — manual review recommended" if needs_review else "Extracted from label",
+        extra={"confidenceEvidence": confidence_evidence} if confidence_evidence else None,
     )
 
 
@@ -150,6 +163,9 @@ def parse_ocr_declarations(
         source_image_type=source_image_type,
         not_detected_remark="Product name not detected clearly",
     )
+    # Transient real OCR excerpts, consumed by cross-label fusion. They do not
+    # change any extracted value or OCR bounding box.
+    prod_field["identityEvidence"] = collect_identity_lines(lines)
     brand_val = name_res["brand"].get("value")
     brand_field = _finalize_standard_field(
         field_key="brand",
@@ -299,6 +315,7 @@ def parse_ocr_declarations(
         source_image_id=source_image_id,
         source_image_type=source_image_type,
         not_detected_remark="Expiry date not detected",
+        context_strength=expiry_context_strength(exp_date_res, mfg_date_res),
     )
 
     care_field = _finalize_standard_field(
