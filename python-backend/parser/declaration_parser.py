@@ -22,6 +22,7 @@ from .field_extractors import (
 from .noise_guard import assess_declaration_value_quality
 from .confidence_evidence import collect_identity_lines, expiry_context_strength
 from .value_evidence import exact_value_support
+from .region_evidence import verified_date_pair, verified_promo_quantity
 
 ALL_DECLARATION_FIELDS = (
     "productName",
@@ -84,6 +85,13 @@ def _finalize_standard_field(
     bbox, line_conf = resolve_field_evidence(lines, bbox_matcher, multi_line=multi_line_bbox)
     eff_conf = round(min(conf, line_conf), 4) if line_conf is not None else (min(conf, .69) if lines and field_key in {"productName", "brand", "manufacturer"} else conf)
     confidence_evidence = None
+    region = extracted.get("regionEvidence")
+    if region:
+        # The field validator has checked actual region agreement and context.
+        # Keep raw score metadata instead of using an unrelated line average.
+        bbox = {**region["bbox"], "isRealCoordinate": True, "matchedLineCount": 1}
+        eff_conf = conf
+        confidence_evidence = {k:v for k,v in region.items() if k != "bbox"}
     # A low average on a long line may be caused by unreadable neighbouring
     # characters. Use the score of the exact extracted declaration, capped by
     # its parser score; keep explicit ambiguity and correction guards below.
@@ -153,13 +161,35 @@ def parse_ocr_declarations(
     Parse all 10 Legal Metrology declarations from OCR raw_text + line bounding boxes.
     Preserves original OCR values, coordinates, rejection reasons, and manual-review flags.
     """
-    text = raw_text if isinstance(raw_text, str) else ""
+    raw_transcript = raw_text if isinstance(raw_text, str) else ""
+    text = raw_transcript
+    # Supplemental value-region reads are retained in the audit transcript,
+    # but must not influence unrelated generic extractors before validation.
+    for row in reversed(lines or []):
+        if row.get("source") not in ("focused_date", "focused_quantity"):
+            continue
+        tail = str(row.get("text") or "").strip()
+        if tail and text.rstrip().endswith("\n" + tail):
+            text = text.rstrip()[:-len(tail)].rstrip()
 
     name_res = extract_product_name_and_brand(text, source_image_type)
     qty_res = extract_net_quantity(text)
     mrp_res = extract_mrp(text)
     mfg_res = extract_manufacturer(text)
     dates_res = extract_dates(text)
+    # Isolated, repeated readings take priority over a mixed-column fallback.
+    pair = verified_date_pair(lines, text, dates_res)
+    if pair:
+        dates_res = pair
+    elif any(row.get("source") == "focused_date" for row in lines or []):
+        # The re-read did not independently settle the dates. A weak
+        # cross-column fallback must not silently become a green certainty.
+        for key, value in dates_res.items():
+            if value.get("value") and not re.match(r"\s*(?:pkg|mfg|mfd|packed|pkd|date\s*of|expiry|exp|best\s*before|use\s*by)\b",str(value.get("originalValue") or ""),re.I):
+                value["manualVerificationRequired"] = True
+    qty_verified = verified_promo_quantity(lines, text)
+    if qty_verified and (not qty_res.get("value") or qty_res.get("uncertainCorrection")):
+        qty_res = qty_verified
     care_res = extract_consumer_care(text)
     batch_res = extract_batch_number(text)
     country_res = extract_country_of_origin(text)
@@ -378,7 +408,7 @@ def parse_ocr_declarations(
     )
 
     return {
-        "rawOCRText": text,
+        "rawOCRText": raw_transcript,
         "productName": prod_field,
         "brand": brand_field,
         "netQuantity": qty_field,

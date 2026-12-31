@@ -27,6 +27,7 @@ from .orientation import (
     should_accept_rotation,
 )
 from .response_schema import build_ocr_response
+from .focused_recheck import recover_front_identity, recover_date_rows
 from .roi_recovery import (
     merge_dense_psm6_lines,
     needs_dot_matrix_recovery,
@@ -327,6 +328,23 @@ class PythonOcrEngine:
                 if roi_lines:
                     lines.extend(roi_lines)
                 ocr_rot_passes_ms = round(ocr_rot_passes_ms + (time.perf_counter() - t_roi0) * 1000.0, 2)
+
+            # Re-read only isolated identity/date regions that already have OCR
+            # anchors. Keep the initial transcript and all original score evidence.
+            raw_src = prep_result.raw_gray_image if prep_result.raw_gray_image is not None else best_gray
+            if prep_result.raw_gray_image is not None and best_rot_code is not None:
+                raw_src = cv2.rotate(prep_result.raw_gray_image, best_rot_code)
+            run_recheck = lambda candidate, psm: _run_data_gray(candidate, psm_override=psm)[:2]
+            try:
+                if "front" in (image_type or "").lower():
+                    focused = recover_front_identity(raw_src, lines, run_recheck)
+                    if focused:
+                        lines = focused + lines
+                if any(row.get("source") == "dot_matrix_roi" for row in lines):
+                    lines.extend(recover_date_rows(raw_src, lines, run_recheck))
+            except Exception:
+                # Re-reading is optional: the initial OCR remains usable.
+                logger.exception("Focused declaration recheck failed")
 
             raw_text = _reconstruct_raw_text(lines)
 
