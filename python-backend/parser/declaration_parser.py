@@ -165,7 +165,7 @@ def parse_ocr_declarations(
     )
     # Transient real OCR excerpts, consumed by cross-label fusion. They do not
     # change any extracted value or OCR bounding box.
-    prod_field["identityEvidence"] = collect_identity_lines(lines)
+    prod_field["identityEvidence"] = collect_identity_lines(lines, prod_field.get("originalValue") or "")
     brand_val = name_res["brand"].get("value")
     brand_field = _finalize_standard_field(
         field_key="brand",

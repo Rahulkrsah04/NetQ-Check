@@ -46,6 +46,16 @@ class ConfidenceEvidenceTests(unittest.TestCase):
         self.assertGreaterEqual(fused["brand"]["confidence"], .75)
         self.assertEqual(fused["brand"]["confidenceEvidence"]["originalConfidence"], .30)
 
+    def test_fresh_resized_ocr_reads_commodity_and_logo_at_different_confidence(self):
+        front = read_label([("Nutrela’", .1232), ("SOYAIGHUNKS", .80)], "Front Label", "F")
+        back = read_label([("Nutrela", .925), ("Nutrela Soya", .9479), ("Ta 25 be OVA CHUNKS |", .4361)], "Back Label", "B")
+        fused = fuse_multi_image_declarations([front, back])["unifiedData"]
+        self.assertEqual(fused["productName"]["value"], "Nutrela SOYA Chunks")
+        self.assertEqual(fused["productName"]["status"], "DETECTED")
+        self.assertEqual(fused["productName"]["confidenceEvidence"]["method"], "cross_label_title_components")
+        self.assertEqual(fused["brand"]["status"], "DETECTED")
+        self.assertGreaterEqual(fused["brand"]["confidence"], .75)
+
     def test_different_variant_cannot_confirm_repaired_title(self):
         front = read_label([("Nutrela", .69), ("SOYAIGHUNKS", .48)], "Front Label", "F")
         back = read_label([("Nutrela", .90), ("Soya Mini Chunks", .90)], "Back Label", "B")
