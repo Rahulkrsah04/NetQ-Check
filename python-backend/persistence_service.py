@@ -442,8 +442,21 @@ def save_complete_inspection(
     declarations_rows = _normalize_declarations_list(scan_id, payload.get("declarations"))
     for decl in declarations_rows:
         src = decl.get("source_image_id")
-        if src and src in logical_to_unique:
-            decl["source_image_id"] = logical_to_unique[src]
+        if src is None:
+            continue
+        # Only link images belonging to this inspection. OCR may retain a
+        # removed/replaced image ID or a logical ID from an earlier scan.
+        resolved = logical_to_unique.get(src)
+        if resolved is None and src in seen_image_ids:
+            resolved = src
+        if resolved is None and f"{scan_id}__{src}" in seen_image_ids:
+            resolved = f"{scan_id}__{src}"
+        decl["source_image_id"] = resolved
+        if resolved is None:
+            # Preserve the declaration and its assessment, but do not claim
+            # visual evidence from an unavailable or unrelated image.
+            decl["source_image_type"] = None
+            decl["image_region"] = None
 
     product_id: Optional[str] = None
     if product_input:
