@@ -106,6 +106,10 @@ def extract_words_and_lines(
                 "par_num": par_num,
                 "line_num": line_num,
                 "word_count": len(group),
+                # Keep each observed token's score alongside the line average.
+                "wordEvidence": [
+                    {"text": w["text"], "confidence": w["confidence"]} for w in group
+                ],
             }
         )
 

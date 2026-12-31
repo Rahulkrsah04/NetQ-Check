@@ -63,7 +63,28 @@ def merge_dense_psm6_lines(
         if len(txt) < 4:
             continue
         k = _norm_key(txt)
-        if not k or k in existing_keys:
+        if not k:
+            continue
+        if k in existing_keys:
+            # A second OCR pass can recognize the same printed text more
+            # confidently. Keep its real word scores for exact-value scoring
+            # instead of discarding them with duplicate raw transcript lines.
+            def normalized_text(row):
+                return " ".join(str(row.get("text") or "").lower().split())
+            dbox = dln.get("bbox") or {}
+            for primary in merged:
+                pbox = primary.get("bbox") or {}
+                if (
+                    normalized_text(primary) == normalized_text(dln)
+                    and pbox and dbox
+                    and abs(float(pbox.get("x", 0)) - float(dbox.get("x", 0))) <= 3
+                    and abs(float(pbox.get("y", 0)) - float(dbox.get("y", 0))) <= 2.2
+                ):
+                    primary.setdefault("alternateReadings", []).append({
+                        "text": txt, "confidence": dln.get("confidence"),
+                        "wordEvidence": dln.get("wordEvidence") or [],
+                    })
+                    break
             continue
 
         # Accept cohesive multi-word lines or high-value statutory/contact patterns
@@ -235,6 +256,7 @@ def _map_roi_lines_to_image(
                     "height": round(max(0.1, min(100.0, (gh / img_h) * 100.0)), 2),
                 },
                 "source": "dot_matrix_roi",
+                "wordEvidence": ln.get("wordEvidence") or [],
             }
         )
     return mapped

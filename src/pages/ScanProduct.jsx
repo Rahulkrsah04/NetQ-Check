@@ -593,7 +593,7 @@ export default function ScanProduct() {
     }
   };
 
-  const handleFieldEdit = (key, val) => {
+  const handleFieldEdit = (key, val, verifyExisting = false) => {
     const baseField = fusionResult?.unifiedData?.[key] || ocrResult?.extractedData?.[key] || {};
     const trimmed = val && typeof val === 'string' ? val.trim() : '';
     const hasText = Boolean(trimmed);
@@ -607,7 +607,9 @@ export default function ScanProduct() {
         parsedDetails: null,
         canonicalValue: null,
         canonicalUnit: null,
-        confidence: hasText ? Math.max(baseField.confidence || 0.85, 0.85) : 0,
+        // Confirming the already extracted text is a human verification,
+        // not a new OCR reading. Preserve the actual OCR confidence.
+        confidence: hasText ? (verifyExisting ? (baseField.confidence ?? 0) : Math.max(baseField.confidence || 0.85, 0.85)) : 0,
         status: hasText ? 'MANUALLY_VERIFIED' : 'NOT_DETECTED',
         isManualEdit: hasText,
         manualOverride: hasText,
@@ -1210,6 +1212,18 @@ export default function ScanProduct() {
                           {remarks}
                         </div>
                       )}
+                      {displayVal && conf > 0 && !isConflict && !fieldVal?.rejectedAsNoise &&
+                        verificationStatus !== 'MANUALLY_VERIFIED' &&
+                        (conf < 0.75 || fieldVal?.manualVerificationRequired) && (
+                          <button
+                            type="button"
+                            className="mt-1 text-xs font-semibold text-[#0F766E] dark:text-[#2DD4BF] hover:underline"
+                            onClick={() => handleFieldEdit(key, displayVal, true)}
+                            title="Confirm that this exact value matches the physical label"
+                          >
+                            Verify shown value
+                          </button>
+                        )}
                       {displayVal && onlinePrice && (
                         <div className="text-[10px] text-[var(--text-secondary)] font-medium mt-0.5">
                           Package MRP: {displayVal} · Online App Price: {onlinePrice}

@@ -21,6 +21,7 @@ from .field_extractors import (
 )
 from .noise_guard import assess_declaration_value_quality
 from .confidence_evidence import collect_identity_lines, expiry_context_strength
+from .value_evidence import exact_value_support
 
 ALL_DECLARATION_FIELDS = (
     "productName",
@@ -83,6 +84,20 @@ def _finalize_standard_field(
     bbox, line_conf = resolve_field_evidence(lines, bbox_matcher, multi_line=multi_line_bbox)
     eff_conf = round(min(conf, line_conf), 4) if line_conf is not None else (min(conf, .69) if lines and field_key in {"productName", "brand", "manufacturer"} else conf)
     confidence_evidence = None
+    # A low average on a long line may be caused by unreadable neighbouring
+    # characters. Use the score of the exact extracted declaration, capped by
+    # its parser score; keep explicit ambiguity and correction guards below.
+    direct = exact_value_support(field_key, val, lines)
+    if direct and not (force_manual_review or extracted.get("manualVerificationRequired") or extracted.get("uncertainCorrection")):
+        supported = round(min(conf, direct["confidence"]), 4)
+        if supported > eff_conf:
+            confidence_evidence = {
+                "method": "exact_value_ocr_evidence",
+                "originalConfidence": eff_conf,
+                "supportingConfidence": direct["confidence"],
+                "matchedText": direct["matchedText"],
+            }
+            eff_conf = supported
     if context_strength and line_conf is not None and .55 <= eff_conf < .75:
         supported_conf = round(min(conf, eff_conf + (1 - eff_conf) * context_strength), 4)
         if supported_conf >= .75:
@@ -206,6 +221,18 @@ def parse_ocr_declarations(
             if mrp_line_conf is not None
             else mrp_res["confidence"]
         )
+        mrp_evidence = None
+        direct = exact_value_support("mrp", mrp_res["packageMRP"], lines)
+        if direct and not (mrp_res["isAmbiguous"] or mrp_res["uncertainCorrection"]):
+            supported = round(min(float(mrp_res["confidence"]), direct["confidence"]), 4)
+            if supported > mrp_eff_conf:
+                mrp_evidence = {
+                    "method": "exact_value_ocr_evidence",
+                    "originalConfidence": mrp_eff_conf,
+                    "supportingConfidence": direct["confidence"],
+                    "matchedText": direct["matchedText"],
+                }
+                mrp_eff_conf = supported
         mrp_quality = assess_declaration_value_quality("mrp", mrp_res["packageMRP"], mrp_eff_conf)
         if not mrp_quality["isValid"]:
             mrp_field = build_declaration_record(
@@ -239,6 +266,7 @@ def parse_ocr_declarations(
                 extra={
                     "onlineSellingPrice": mrp_res["onlineSellingPrice"],
                     "isAmbiguous": mrp_res["isAmbiguous"],
+                    **({"confidenceEvidence": mrp_evidence} if mrp_evidence else {}),
                 },
             )
     else:
