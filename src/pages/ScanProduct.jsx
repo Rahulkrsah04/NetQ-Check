@@ -1168,6 +1168,7 @@ export default function ScanProduct() {
                 const {
                   displayVal,
                   conf,
+                  confidenceColor,
                   isConflict,
                   verificationStatus,
                   needsManualReview,
@@ -1194,13 +1195,13 @@ export default function ScanProduct() {
                     <div className="sm:col-span-2">
                       <input
                         type="text"
-                        className={`form-input text-sm ${isConflict ? 'border-red-500 dark:border-red-600 bg-red-50 dark:bg-red-950/50 text-[var(--text-primary)] font-bold' : ''} ${!displayVal ? 'border-amber-200 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-950/50 text-[var(--text-primary)]' : ''}`}
+                        className={`form-input text-sm ${isConflict ? 'border-red-500 dark:border-red-600 bg-red-50 dark:bg-red-950/50 text-[var(--text-primary)] font-bold' : ''} ${!displayVal ? 'border-red-200 dark:border-red-800/60 bg-red-50 dark:bg-red-950/50 text-[var(--text-primary)]' : ''}`}
                         value={displayVal}
                         placeholder={inputPlaceholder}
                         onChange={e => handleFieldEdit(key, e.target.value)}
                       />
-                      {!displayVal && (
-                        <div className="text-[10px] text-amber-700 dark:text-amber-300 font-medium mt-0.5">
+                      {(!displayVal || verificationStatus === 'NOT_DETECTED') && (
+                        <div className="text-[10px] text-red-700 dark:text-red-300 font-medium mt-0.5">
                           {remarks}
                         </div>
                       )}
@@ -1222,9 +1223,9 @@ export default function ScanProduct() {
                     </div>
                     <div className="sm:col-span-1">
                       {conf > 0 ? (
-                        <ConfidenceBar confidence={conf} />
+                        <ConfidenceBar confidence={conf} color={confidenceColor} />
                       ) : (
-                        <span className="text-xs text-amber-700 dark:text-amber-300 font-semibold">NOT_DETECTED (0%)</span>
+                        <span className="text-xs text-red-700 dark:text-red-300 font-semibold">NOT_DETECTED (0%)</span>
                       )}
                     </div>
                     <div className="sm:col-span-1">
@@ -1233,25 +1234,25 @@ export default function ScanProduct() {
                           <AlertTriangle className="w-3 h-3" /> Conflict
                         </span>
                       ) : verificationStatus === 'REJECTED_NOISE' ? (
-                        <span className="text-xs text-[var(--text-secondary)] font-bold flex items-center gap-1">
-                          <AlertCircle className="w-3 h-3 text-[var(--text-secondary)]" />
+                        <span className="text-xs text-red-700 dark:text-red-300 font-bold flex items-center gap-1">
+                          <AlertCircle className="w-3 h-3" />
                           Rejected Noise
                         </span>
                       ) : verificationStatus === 'NOT_DETECTED' ? (
-                        <span className="text-xs text-[var(--text-secondary)] font-bold flex items-center gap-1">
-                          <AlertCircle className="w-3 h-3 text-[var(--text-secondary)]" />
-                          Not Detected
+                        <span className="text-xs text-red-700 dark:text-red-300 font-bold flex items-center gap-1">
+                          <AlertCircle className="w-3 h-3" />
+                          Not Detected{conf > 0 ? ` (${Math.round(conf * 100)}%)` : ''}
                         </span>
                       ) : verificationStatus === 'MANUALLY_VERIFIED' ? (
                         <span className="text-xs text-emerald-700 dark:text-emerald-300 font-semibold flex items-center gap-1">
                           <CheckCircle className="w-3 h-3" /> Manually Verified
                         </span>
-                      ) : verificationStatus === 'NEEDS_REVIEW' || needsManualReview || conf < 0.75 ? (
+                      ) : verificationStatus === 'NEEDS_REVIEW' ? (
                         <span className="text-xs text-amber-700 dark:text-amber-300 font-bold flex items-center gap-1">
                           <AlertCircle className="w-3 h-3" /> Needs Review ({Math.round(conf * 100)}%)
                         </span>
                       ) : (
-                        <span className="text-xs text-[#0F766E] dark:text-[#2DD4BF] font-semibold flex items-center gap-1">
+                        <span className="text-xs text-emerald-700 dark:text-emerald-300 font-semibold flex items-center gap-1">
                           <CheckCircle className="w-3 h-3" /> Detected ({Math.round(conf * 100)}%)
                         </span>
                       )}

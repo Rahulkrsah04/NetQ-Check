@@ -63,15 +63,14 @@ export function LinearProgress({ value, max = 100, color = 'primary' }) {
 /**
  * ConfidenceBar — shows OCR confidence percentage inline
  */
-export function ConfidenceBar({ confidence }) {
+export function ConfidenceBar({ confidence, color }) {
   const pct = Math.round(confidence * 100);
-  const color = pct >= 85 ? 'text-success' : pct >= 60 ? 'text-warning' : 'text-error';
-  const barColor = pct >= 85 ? 'success' : pct >= 60 ? 'warning' : 'error';
+  const textColor = color === 'success' ? 'text-success' : color === 'warning' ? 'text-warning' : 'text-error';
 
   return (
     <div className="flex items-center gap-2 min-w-[80px]">
-      <LinearProgress value={pct} color={barColor} />
-      <span className={`text-xs font-semibold ${color} w-8 text-right`}>{pct}%</span>
+      <LinearProgress value={pct} color={color} />
+      <span className={`text-xs font-semibold ${textColor} w-8 text-right`}>{pct}%</span>
     </div>
   );
 }

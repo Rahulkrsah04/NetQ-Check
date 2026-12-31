@@ -172,20 +172,55 @@ await test('5. resolveDeclarationDisplayState separates DETECTED, NEEDS_REVIEW, 
   const highOcr = resolveDeclarationDisplayState({ value: 'Patanjali Foods Limited', confidence: 0.92 }, null);
   assert.equal(highOcr.verificationStatus, 'DETECTED');
 
-  const reviewOcr = resolveDeclarationDisplayState({ value: 'Nutrela Soya', confidence: 0.80, manualVerificationRequired: true }, null);
-  assert.equal(reviewOcr.verificationStatus, 'NEEDS_REVIEW');
+  // The detector badge reflects the displayed confidence, even when an
+  // independent parser/compliance manual-review flag is present.
+  for (const [confidence, status, color] of [
+    [0, 'NOT_DETECTED', 'error'],
+    [0.30, 'NOT_DETECTED', 'error'],
+    [0.49, 'NOT_DETECTED', 'error'],
+    [0.50, 'NEEDS_REVIEW', 'warning'],
+    [0.53, 'NEEDS_REVIEW', 'warning'],
+    [0.58, 'NEEDS_REVIEW', 'warning'],
+    [0.64, 'NEEDS_REVIEW', 'warning'],
+    [0.73, 'NEEDS_REVIEW', 'warning'],
+    [0.74, 'NEEDS_REVIEW', 'warning'],
+    [0.745, 'DETECTED', 'success'],
+    [0.75, 'DETECTED', 'success'],
+    [0.78, 'DETECTED', 'success'],
+    [0.80, 'DETECTED', 'success'],
+    [0.85, 'DETECTED', 'success'],
+    [1, 'DETECTED', 'success'],
+  ]) {
+    for (const manualVerificationRequired of [false, true]) {
+      const field = { value: 'Nutrela Soya', confidence, manualVerificationRequired };
+      const ui = resolveDeclarationDisplayState(field, null);
+      assert.equal(ui.verificationStatus, status, `Status at ${confidence}`);
+      assert.equal(ui.confidenceColor, color, `Color at ${confidence}`);
+      assert.equal(ui.needsManualReview, status === 'NEEDS_REVIEW');
+      assert.equal(ui.manualVerificationRequired, manualVerificationRequired);
+      assert.equal(ui.displayVal, field.value);
+      assert.equal(ui.conf, confidence);
+    }
+  }
 
   const missing = resolveDeclarationDisplayState({ value: null, confidence: 0 }, null);
   assert.equal(missing.verificationStatus, 'NOT_DETECTED');
+  assert.equal(missing.confidenceColor, 'error');
 
   const rejected = resolveDeclarationDisplayState({ value: null, confidence: 0, rejectedAsNoise: true }, null);
   assert.equal(rejected.verificationStatus, 'REJECTED_NOISE');
+  assert.equal(rejected.confidenceColor, 'error');
 
   const manual = resolveDeclarationDisplayState(
     { value: null, confidence: 0, originalValue: null },
     { value: '200 g', confidence: 0.85, manualOverride: true, manualVerificationRequired: false }
   );
   assert.equal(manual.verificationStatus, 'MANUALLY_VERIFIED');
+  assert.equal(manual.confidenceColor, 'success');
+
+  const conflict = resolveDeclarationDisplayState({ value: '₹55', confidence: 0.50, conflictDetected: true }, null);
+  assert.equal(conflict.isConflict, true);
+  assert.equal(conflict.confidenceColor, 'error');
 });
 
 await test('6. Concurrency preserves image order and session ocrCache eliminates duplicate /ocr/extract calls', async () => {

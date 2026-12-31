@@ -287,7 +287,7 @@ export async function runPhase7B3_4_6Tests() {
     assert.strictEqual(verifiedEdit.needsManualReview, false);
     assert.strictEqual(verifiedEdit.remarks, 'Manually verified');
 
-    // Edit that is still uncertain (<0.75 or manualVerificationRequired: true) keeps Needs Review
+    // Edit with 50–74% displayed confidence keeps Needs Review
     const uncertainEdit = resolveDeclarationDisplayState(lowConfField, {
       value: '₹145?',
       confidence: 0.60,
@@ -300,7 +300,10 @@ export async function runPhase7B3_4_6Tests() {
       confidence: 0.85,
       manualVerificationRequired: true,
     });
-    assert.strictEqual(flaggedEdit.needsManualReview, true);
+    // The underlying flag is retained, but an 85% OCR badge is Detected.
+    assert.strictEqual(flaggedEdit.needsManualReview, false);
+    assert.strictEqual(flaggedEdit.verificationStatus, 'DETECTED');
+    assert.strictEqual(flaggedEdit.manualVerificationRequired, true);
 
     // NOT_DETECTED field remains NOT_DETECTED when unedited or cleared
     const notDetected = resolveDeclarationDisplayState({ value: null, confidence: 0 }, undefined);

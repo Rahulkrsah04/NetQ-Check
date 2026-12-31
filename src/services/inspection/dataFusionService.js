@@ -270,24 +270,25 @@ export function fuseMultiImageScan(labelScanResults = []) {
 
 /**
  * Resolves UI display state for a declaration field, giving precedence to the
- * latest user edit while preserving review status if the edit remains uncertain
- * or still requires manual verification.
+ * latest user edit. Automatic detection badges use the displayed confidence
+ * percentage only; parser review flags are retained for compliance/audit.
  * @param {Object|null|undefined} fieldVal
  * @param {Object|null|undefined} editedVal
- * @returns {{ displayVal: string, conf: number, isConflict: boolean, manualVerificationRequired: boolean, needsManualReview: boolean, remarks: string }}
+ * @returns {{ displayVal: string, conf: number, confidenceColor: string, isConflict: boolean, manualVerificationRequired: boolean, needsManualReview: boolean, remarks: string }}
  */
 export function resolveDeclarationDisplayState(fieldVal, editedVal) {
   const displayVal = editedVal?.value ?? fieldVal?.value ?? '';
-  const conf = editedVal?.confidence ?? fieldVal?.confidence ?? 0;
   const isConflict = Boolean(fieldVal?.conflictDetected);
   const rejectedAsNoise = Boolean(!editedVal && fieldVal?.rejectedAsNoise);
+  const conf = displayVal && !rejectedAsNoise
+    ? (editedVal?.confidence ?? fieldVal?.confidence ?? 0)
+    : 0;
+  const pct = Math.round(conf * 100);
   const manualVerificationRequired =
     editedVal?.manualVerificationRequired ?? fieldVal?.manualVerificationRequired ?? false;
-  const needsManualReview =
-    !isConflict && conf > 0 && (conf < 0.75 || Boolean(manualVerificationRequired));
   const manualOverride = Boolean(
     editedVal?.manualOverride ||
-    (editedVal && !needsManualReview && displayVal) ||
+    (editedVal && pct >= 75 && !manualVerificationRequired && displayVal) ||
     (fieldVal?.manualOverride && !editedVal)
   );
 
@@ -296,24 +297,36 @@ export function resolveDeclarationDisplayState(fieldVal, editedVal) {
     verificationStatus = 'NEEDS_REVIEW';
   } else if (rejectedAsNoise) {
     verificationStatus = 'REJECTED_NOISE';
-  } else if (!displayVal || conf === 0) {
+  } else if (!displayVal || pct === 0) {
     verificationStatus = 'NOT_DETECTED';
   } else if (manualOverride && !manualVerificationRequired) {
     verificationStatus = 'MANUALLY_VERIFIED';
-  } else if (needsManualReview) {
-    verificationStatus = 'NEEDS_REVIEW';
-  } else {
+  } else if (pct >= 75) {
     verificationStatus = 'DETECTED';
+  } else if (pct >= 50) {
+    verificationStatus = 'NEEDS_REVIEW';
   }
+
+  const needsManualReview = !isConflict && verificationStatus === 'NEEDS_REVIEW';
+  const confidenceColor = isConflict
+    ? 'error'
+    : verificationStatus === 'DETECTED' || verificationStatus === 'MANUALLY_VERIFIED'
+      ? 'success'
+      : verificationStatus === 'NEEDS_REVIEW'
+        ? 'warning'
+        : 'error';
 
   const remarks =
     verificationStatus === 'MANUALLY_VERIFIED'
       ? 'Manually verified'
-      : (fieldVal?.remarks || (displayVal ? 'Extracted from label' : 'Not detected in uploaded image'));
+      : verificationStatus === 'NOT_DETECTED' && displayVal
+        ? 'Low-confidence extraction — verify or enter manually'
+        : (fieldVal?.remarks || (displayVal ? 'Extracted from label' : 'Not detected in uploaded image'));
 
   return {
     displayVal,
     conf,
+    confidenceColor,
     isConflict,
     manualOverride,
     rejectedAsNoise,

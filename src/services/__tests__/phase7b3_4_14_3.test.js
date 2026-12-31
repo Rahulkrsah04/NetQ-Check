@@ -59,7 +59,7 @@ export async function runPhase7B3_4_14_3Tests() {
     assert(src.includes('Rejected Noise'), 'ScanProduct renders Rejected Noise status');
   });
 
-  await runTest('2. Brand "Lhe" (0.75 conf, manualVerificationRequired: true) shows Needs Review and preserves source attribution', () => {
+  await runTest('2. Brand "Lhe" (0.75 conf, manualVerificationRequired: true) shows Detected and preserves source attribution and parser review flag', () => {
     const fused = fuseMultiImageScan([
       {
         imageId: 'IMG-BENCH-002-F_90',
@@ -81,7 +81,9 @@ export async function runPhase7B3_4_14_3Tests() {
     const uiState = resolveDeclarationDisplayState(fused.unifiedData.brand, undefined);
     assert.strictEqual(uiState.displayVal, 'Lhe');
     assert.strictEqual(uiState.conf, 0.75);
-    assert.strictEqual(uiState.needsManualReview, true);
+    assert.strictEqual(uiState.needsManualReview, false);
+    assert.strictEqual(uiState.verificationStatus, 'DETECTED');
+    assert.strictEqual(uiState.manualVerificationRequired, true);
   });
 
   await runTest('3. Manual brand correction clears review flag and passes compliance', () => {
