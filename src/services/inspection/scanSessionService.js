@@ -7,6 +7,19 @@
 export const SESSION_STORAGE_KEY = 'netq_active_scan_session';
 
 /**
+ * Legacy client OCR drafts have per-image sources and lack the canonical
+ * field shape produced by Python normalization. Keep uploaded thumbnails,
+ * but do not restore these declarations for a new inspection.
+ */
+export function isLegacyBrowserOcrDraft(session) {
+  const fields = Object.values(session?.fusionResult?.unifiedData || {});
+  if (!fields.length || session?.labelImages?.every(img => img.isDemoPreset)) return false;
+  return fields.some(field => Array.isArray(field?.sources)) ||
+    !fields.some(field => field && Object.hasOwn(field, 'canonicalValue'));
+}
+
+
+/**
  * Creates a compact, serializable representation of an image for sessionStorage
  * (downsamples to max 600px JPEG to avoid browser storage quota limits)
  * @param {File|Blob|string} fileOrBlob

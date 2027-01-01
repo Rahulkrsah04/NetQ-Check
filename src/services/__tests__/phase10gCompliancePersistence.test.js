@@ -26,6 +26,7 @@ import {
 import { getSessionToken, setSessionToken } from '../auth/sessionToken.js';
 import { fetchServerSession, getCurrentUser } from '../auth/authService.js';
 import { getUiPreferences, saveUiPreferences, UI_PREFERENCES_KEY } from '../preferences/uiPreferences.js';
+import { isLegacyBrowserOcrDraft } from '../inspection/scanSessionService.js';
 import { detectCategoryFromText } from '../ruleEngine/productCategories.js';
 import { parseRealImageDeclarations } from '../ocr/realOcrParser.js';
 
@@ -380,15 +381,31 @@ await test('Phase 3 UI preferences persist across reads without storing secrets'
     };
     globalThis.localStorage = globalThis.window.localStorage;
     assert.deepEqual(getUiPreferences(), { defaultOcrEngine: 'python_opencv', nonComplianceAlerts: true });
-    saveUiPreferences({ defaultOcrEngine: 'browser_js', nonComplianceAlerts: false });
+    // A pre-existing browser mode preference must be migrated without
+    // changing the user's notification preference.
+    store.set(UI_PREFERENCES_KEY, JSON.stringify({ defaultOcrEngine: 'browser_js', nonComplianceAlerts: false }));
     const reloaded = getUiPreferences();
-    assert.equal(reloaded.defaultOcrEngine, 'browser_js');
+    assert.equal(reloaded.defaultOcrEngine, 'python_opencv');
+    assert.equal(JSON.parse(store.get(UI_PREFERENCES_KEY)).defaultOcrEngine, 'python_opencv');
+    assert.equal(saveUiPreferences({ defaultOcrEngine: 'tesseract', nonComplianceAlerts: false }).defaultOcrEngine, 'python_opencv');
     assert.equal(reloaded.nonComplianceAlerts, false);
     assert.ok(store.has(UI_PREFERENCES_KEY));
   } finally {
     globalThis.window = prevWindow;
     globalThis.localStorage = prevLocal;
   }
+});
+
+await test('Old Canvas drafts require a fresh scan but Python and demo drafts are retained', () => {
+  const legacy = { labelImages: [{ isDemoPreset: false }], fusionResult: { unifiedData: {
+    productName: { value: 'Other variant', sources: [{ imageId: 'B' }] }
+  } } };
+  assert.equal(isLegacyBrowserOcrDraft(legacy), true);
+  assert.equal(isLegacyBrowserOcrDraft({ ...legacy, fusionResult: { unifiedData: {
+    productName: { value: 'Product', canonicalValue: null }
+  } } }), false);
+  assert.equal(isLegacyBrowserOcrDraft({ ...legacy, labelImages: [{ isDemoPreset: true }] }), false);
+  assert.equal(isLegacyBrowserOcrDraft({ ...legacy, fusionResult: null }), false);
 });
 
 await test('Phase 3 IMPORTED category detection & JS parser handle batch, import dates, 1 N, and multiline addresses', async () => {
@@ -407,4 +424,4 @@ await test('Phase 3 IMPORTED category detection & JS parser handle batch, import
   assert.ok(parsed.manufacturer.value.includes('Pune-411001'));
 });
 
-console.log(`\nPhase 10G Tests Complete: ${passed}/11 passed.`);
+console.log(`\nPhase 10G Tests Complete: ${passed}/12 passed.`);

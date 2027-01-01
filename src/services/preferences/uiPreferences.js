@@ -11,9 +11,9 @@ export const DEFAULT_UI_PREFERENCES = {
   nonComplianceAlerts: true,
 };
 
-export function normalizeOcrEnginePreference(value) {
-  if (value === 'browser_js' || value === 'tesseract') return 'browser_js';
-  return 'python_opencv';
+export function normalizeOcrEnginePreference() {
+  // Retire all older browser OCR preferences.
+  return DEFAULT_UI_PREFERENCES.defaultOcrEngine;
 }
 
 export function getUiPreferences() {
@@ -24,13 +24,17 @@ export function getUiPreferences() {
     const raw = window.localStorage.getItem(UI_PREFERENCES_KEY);
     if (!raw) return { ...DEFAULT_UI_PREFERENCES };
     const parsed = JSON.parse(raw);
-    return {
-      defaultOcrEngine: normalizeOcrEnginePreference(parsed?.defaultOcrEngine),
+    const normalized = {
+      defaultOcrEngine: normalizeOcrEnginePreference(),
       nonComplianceAlerts:
         typeof parsed?.nonComplianceAlerts === 'boolean'
           ? parsed.nonComplianceAlerts
           : DEFAULT_UI_PREFERENCES.nonComplianceAlerts,
     };
+    if (parsed?.defaultOcrEngine !== normalized.defaultOcrEngine) {
+      try { window.localStorage.setItem(UI_PREFERENCES_KEY, JSON.stringify(normalized)); } catch { /* Storage may be read-only. */ }
+    }
+    return normalized;
   } catch {
     return { ...DEFAULT_UI_PREFERENCES };
   }
@@ -38,7 +42,7 @@ export function getUiPreferences() {
 
 export function saveUiPreferences(nextPrefs = {}) {
   const normalized = {
-    defaultOcrEngine: normalizeOcrEnginePreference(nextPrefs?.defaultOcrEngine),
+    defaultOcrEngine: normalizeOcrEnginePreference(),
     nonComplianceAlerts: Boolean(nextPrefs?.nonComplianceAlerts),
   };
   if (typeof window !== 'undefined' && window.localStorage) {

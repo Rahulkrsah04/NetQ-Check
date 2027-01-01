@@ -15,7 +15,7 @@ import {
   evaluateUnreadableScanGuidance,
   buildImageQualityContext,
 } from '../services/imageProcessing/imageQualityAnalyzer';
-import { preprocessImage, evaluateOcrSharpenRetry, shouldRunSharpenRetry, rotateImageFile } from '../services/imageProcessing/imagePreprocessor';
+import { rotateImageFile } from '../services/imageProcessing/imagePreprocessor';
 import { runPythonOcrPipeline } from '../services/ocr/pythonOcrPipelineService';
 import {
   evaluateComplianceWithPython,
@@ -31,9 +31,9 @@ import {
   loadActiveScanSession,
   clearActiveScanSession,
   createSerializableImageThumbnail,
+  isLegacyBrowserOcrDraft,
 } from '../services/inspection/scanSessionService';
 import { useAuth } from '../contexts/AuthContext';
-import { getUiPreferences } from '../services/preferences/uiPreferences';
 import toast from 'react-hot-toast';
 
 const PROCESS_STEPS = [
@@ -86,7 +86,6 @@ export default function ScanProduct() {
   const [barcodeResults, setBarcodeResults] = useState([]);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [combinedRawText, setCombinedRawText] = useState('');
-  const [preprocessMode, setPreprocessMode] = useState(() => getUiPreferences().defaultOcrEngine); // 'python_opencv' | 'browser_js'
   const [pythonBackendError, setPythonBackendError] = useState(null);
   const [preprocessReport, setPreprocessReport] = useState([]);
   const [isSubmittingCompliance, setIsSubmittingCompliance] = useState(false);
@@ -202,13 +201,22 @@ export default function ScanProduct() {
     const saved = loadActiveScanSession();
     if (saved && Array.isArray(saved.labelImages) && saved.labelImages.length > 0) {
       setLabelImages(saved.labelImages);
-      if (saved.fusionResult) setFusionResult(saved.fusionResult);
-      if (saved.editedData) setEditedData(saved.editedData);
+      const requiresRescan = isLegacyBrowserOcrDraft(saved);
+      // Preserve the staged images, but never carry old browser OCR
+      // declarations (including edits based on them) into a Python scan.
+      if (!requiresRescan) {
+        if (saved.fusionResult) setFusionResult(saved.fusionResult);
+        if (saved.editedData) setEditedData(saved.editedData);
+        if (saved.combinedRawText) setCombinedRawText(saved.combinedRawText);
+        if (saved.barcodeResults) setBarcodeResults(saved.barcodeResults);
+      }
       if (saved.selectedCategory) setSelectedCategory(saved.selectedCategory);
-      if (saved.combinedRawText) setCombinedRawText(saved.combinedRawText);
       if (saved.qualityWarnings) setQualityWarnings(saved.qualityWarnings);
-      if (saved.barcodeResults) setBarcodeResults(saved.barcodeResults);
-      toast.success('Restored active inspection session', { id: 'session-restore' });
+      if (requiresRescan) {
+        toast('Previous browser OCR draft needs a fresh Python scan. For best accuracy, re-upload the original label photos.', { id: 'session-restore', duration: 8000 });
+      } else {
+        toast.success('Restored active inspection session', { id: 'session-restore' });
+      }
     }
   }, []);
 
@@ -364,6 +372,12 @@ export default function ScanProduct() {
       return;
     }
 
+    const allDemo = imagesToProcess.every(img => img.isDemoPreset === true);
+    if (!allDemo && imagesToProcess.some(img => img.isDemoPreset)) {
+      toast.error('Remove demo images before scanning real product labels.');
+      return;
+    }
+
     // Abort any prior in-flight scan and claim a new monotonic scan ID
     cancelActiveScan();
     const scanId = ++activeScanIdRef.current;
@@ -384,10 +398,6 @@ export default function ScanProduct() {
     setCombinedRawText('');
 
     try {
-      const usePythonPipeline =
-        preprocessMode === 'python_opencv' &&
-        !imagesToProcess.some((img) => img.isDemoPreset);
-
       let fused = null;
       let joinedRawText = '';
       let collectedPreprocessMeta = [];
@@ -395,7 +405,9 @@ export default function ScanProduct() {
       setAnalysisProgress({ stepIndex: 0, stepName: PROCESS_STEPS[0] });
       setAnalysisProgress({ stepIndex: 1, stepName: PROCESS_STEPS[1] });
 
-      if (usePythonPipeline) {
+      // Real product labels always use Python + OpenCV. Only explicit demo
+      // presets may use the simulated demo path.
+      if (!allDemo) {
         try {
           setAnalysisProgress({ stepIndex: 2, stepName: PROCESS_STEPS[2] });
           const pyRes = await runPythonOcrPipeline(imagesToProcess, {
@@ -446,7 +458,7 @@ export default function ScanProduct() {
             imageId: img.imageId,
             imageType: img.imageType,
             fileName: img.fileName,
-            engine: img.isDemoPreset ? 'demo_preset' : 'browser_js',
+            engine: 'demo_preset',
           });
 
           const imgMeta = {
@@ -466,41 +478,8 @@ export default function ScanProduct() {
             },
           };
 
-          const isBlurry = img.quality?.metrics?.blurScore < 70 ||
-            img.quality?.metrics?.laplacianVariance < 90 ||
-            (Array.isArray(img.quality?.flags) && img.quality.flags.some(f => typeof f === 'string' && f.toLowerCase().includes('blur')));
-
-          let res = await startScan(ocrInputFile, img.isDemoPreset || false, imgMeta);
+          const res = await startScan(ocrInputFile, true, imgMeta);
           if (!isScanCurrent()) return;
-
-          if (shouldRunSharpenRetry({ ocrResult: res, isBlurry, isDemoPreset: img.isDemoPreset })) {
-            try {
-              const sharpenedPrep = await preprocessImage(ocrInputFile, {
-                grayscale: true,
-                contrastEnhance: true,
-                sharpen: true,
-                sharpenStrength: 0.85,
-              });
-
-              try {
-                if (!isScanCurrent()) return;
-                if (sharpenedPrep?.processedBlob) {
-                  const retryRes = await startScan(sharpenedPrep.processedBlob, false, imgMeta);
-                  if (!isScanCurrent()) return;
-                  if (retryRes?.success) {
-                    res = evaluateOcrSharpenRetry(res, retryRes);
-                  }
-                }
-              } finally {
-                if (sharpenedPrep?.processedImage) {
-                  revokeTrackedBlobUrl(sharpenedPrep.processedImage);
-                }
-              }
-            } catch (retryErr) {
-              if (retryErr?.name === 'AbortError' || !isScanCurrent()) return;
-              console.warn('Sharpened OCR retry pass skipped:', retryErr);
-            }
-          }
 
           if (res?.rawText && res.rawText.trim()) {
             const rotNote = res.appliedRotation ? ` (Auto-rotated ${res.appliedRotation}°)` : '';
@@ -508,7 +487,7 @@ export default function ScanProduct() {
           }
 
           setAnalysisProgress({ stepIndex: 5, stepName: PROCESS_STEPS[5] });
-          const bc = await detectBarcodes(img.file, img.imageId, { isDemoPreset: img.isDemoPreset });
+          const bc = await detectBarcodes(img.file, img.imageId, { isDemoPreset: true });
           if (!isScanCurrent()) return;
           setBarcodeResults(prev => [...prev, bc]);
 
@@ -888,18 +867,9 @@ export default function ScanProduct() {
             <div className="flex items-center gap-3 flex-wrap">
               <div className="flex items-center gap-2">
                 <span className="text-xs font-semibold text-[var(--text-secondary)]">Preprocessing:</span>
-                <select
-                  id="preprocess-mode-select"
-                  value={preprocessMode}
-                  onChange={e => {
-                    setPreprocessMode(e.target.value);
-                    setPythonBackendError(null);
-                  }}
-                  className="form-input text-xs font-semibold text-[var(--text-primary)] py-1.5 px-2.5 bg-[var(--bg-main)] border-[var(--color-border)]"
-                >
-                  <option value="python_opencv">Python OCR + OpenCV Pipeline</option>
-                  <option value="browser_js">Browser Canvas (JS)</option>
-                </select>
+                <span id="preprocess-engine-label" className="text-xs font-semibold text-[#0F766E] dark:text-[#2DD4BF]">
+                  Python OCR + OpenCV
+                </span>
               </div>
 
               {activeTab === 'upload' && (
@@ -1136,9 +1106,7 @@ export default function ScanProduct() {
                   <span className="text-[#0F766E] dark:text-[#2DD4BF]">
                     {preprocessReport[0]?.engine === 'python-opencv'
                       ? `Python + OpenCV ${preprocessReport[0]?.opencvVersion || ''}`
-                      : preprocessReport[0]?.engine === 'demo_preset'
-                        ? 'Demo Preset'
-                        : 'Browser Canvas (JS)'}
+                      : 'Demo Preset'}
                   </span>
                 </div>
                 {preprocessReport.some(r => r.engine === 'python-opencv') && (
