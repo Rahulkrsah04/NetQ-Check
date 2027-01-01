@@ -21,6 +21,8 @@ def validate_mrp(raw_value: Optional[str], parsed_details: Optional[Dict[str, An
 
     text = str(raw_value)
     details = parsed_details or {}
+    if details.get("valid") is False:
+        return {"isValid": False, "reason": "MRP amount or currency format is invalid"}
     has_amount = (details.get("amount") is not None) or bool(re.search(r"\d+", text))
     has_currency = bool(re.search(r"₹|rs\.?|inr", text, re.IGNORECASE)) or bool(details.get("hasCurrencySymbol"))
     has_tax_clause = bool(
@@ -47,6 +49,8 @@ def validate_usp(raw_value: Optional[str], parsed_details: Optional[Dict[str, An
 
     text = str(raw_value)
     details = parsed_details or {}
+    if details.get("valid") is False:
+        return {"isValid": False, "reason": "Unit Sale Price amount or per-unit format is invalid"}
     has_rate = (details.get("amount") is not None) or bool(re.search(r"\d+", text))
     has_currency = bool(re.search(r"₹|rs\.?|inr", text, re.IGNORECASE))
     if not has_rate:
@@ -63,6 +67,8 @@ def validate_quantity(raw_value: Optional[str], parsed_details: Optional[Dict[st
 
     text = str(raw_value)
     details = parsed_details or {}
+    if details.get("valid") is False:
+        return {"isValid": False, "reason": "Net quantity is invalid or non-positive"}
     if details.get("valid"):
         return {"isValid": True, "reason": "Net quantity declared in standard SI units"}
     match = details.get("canonicalUnit") or re.search(

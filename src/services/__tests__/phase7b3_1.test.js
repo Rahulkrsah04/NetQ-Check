@@ -329,14 +329,12 @@ export async function runPhase7B3_1Tests() {
   // ------------------------------------------------------------
   console.log('\n[3] Testing ScanProduct BUG-02 Retry Decision Fix');
 
-  test('ScanProduct.jsx no longer references undeclared preprocessedInfo and preserves finally Blob cleanup', () => {
+  test('ScanProduct.jsx uses Python OCR for real scans and demo-only client OCR', () => {
     const scanProductSrc = fs.readFileSync(path.join(projectRoot, 'src/pages/ScanProduct.jsx'), 'utf8');
     assert(!scanProductSrc.includes('preprocessedInfo'), 'ScanProduct.jsx must not reference undeclared preprocessedInfo');
-    assert(scanProductSrc.includes('shouldRunSharpenRetry'), 'ScanProduct.jsx uses shouldRunSharpenRetry helper');
-    assert(
-      scanProductSrc.includes('finally') && scanProductSrc.includes('revokeTrackedBlobUrl(sharpenedPrep.processedImage)'),
-      'ScanProduct.jsx revokes temporary retry Blob URL in finally block'
-    );
+    assert(/if \(!allDemo\) \{[\s\S]*runPythonOcrPipeline\(imagesToProcess/.test(scanProductSrc));
+    assert(scanProductSrc.includes('startScan(ocrInputFile, true, imgMeta)'), 'Client OCR is limited to explicit demo presets');
+    assert(!scanProductSrc.includes('shouldRunSharpenRetry'), 'Retired Browser OCR retry is not invoked for real images');
   });
 
   test('10. Retry decision with blurry image (unsharpened & already-sharpened with missing fields)', () => {

@@ -222,14 +222,27 @@ export async function persistInspectionToSQLite(
 
   formData.append('metadata', JSON.stringify(metadataPayload));
 
-  const saved = await requestJson(
-    `${baseUrl.replace(/\/+$/, '')}/api/inspections`,
-    {
-      method: 'POST',
-      body: formData,
-    },
-    fetchImpl
-  );
+  let saved;
+  try {
+    saved = await requestJson(
+      `${baseUrl.replace(/\/+$/, '')}/api/inspections`,
+      { method: 'POST', body: formData },
+      fetchImpl
+    );
+  } catch (err) {
+    // A lost response can leave a successful transaction behind. Recover only
+    // the exact stable IDs of this submission, via the authorized detail API.
+    if (err.code !== 'DUPLICATE_INSPECTION' || !scan?.scanId || !assessment?.assessmentId ||
+        err.details?.existingScanId !== scan.scanId ||
+        err.details?.existingAssessmentId !== assessment.assessmentId) {
+      throw err;
+    }
+    const existing = await fetchInspectionDetailFromSQLite(assessment.assessmentId, { baseUrl, fetchImpl });
+    if (existing.scan?.scanId !== scan.scanId || existing.assessment?.assessmentId !== assessment.assessmentId) {
+      throw err;
+    }
+    return { ...existing, recoveredExisting: true };
+  }
 
   const hydratedImages = (saved.images || []).map((img) => ({
     ...img,

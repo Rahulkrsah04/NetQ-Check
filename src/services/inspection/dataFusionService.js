@@ -292,6 +292,14 @@ export function resolveDeclarationDisplayState(fieldVal, editedVal) {
     (fieldVal?.manualOverride && !editedVal)
   );
 
+  // High OCR confidence is not proof that an extracted value is valid.
+  const unchanged = !editedVal || String(editedVal.value ?? '') === String(fieldVal?.value ?? '');
+  const invalidDeclaration = unchanged && Boolean(
+    (fieldVal?.parsedDetails?.valid === false && Boolean(fieldVal?.rejectionReason) &&
+      fieldVal.rejectionReason === fieldVal.parsedDetails.reason) ||
+    fieldVal?.rejectionReason === 'expiry_before_manufacture'
+  );
+
   let verificationStatus = 'NOT_DETECTED';
   if (isConflict) {
     verificationStatus = 'NEEDS_REVIEW';
@@ -299,6 +307,8 @@ export function resolveDeclarationDisplayState(fieldVal, editedVal) {
     verificationStatus = 'REJECTED_NOISE';
   } else if (!displayVal || pct === 0) {
     verificationStatus = 'NOT_DETECTED';
+  } else if (invalidDeclaration && pct >= 50) {
+    verificationStatus = 'NEEDS_REVIEW';
   } else if (manualOverride && !manualVerificationRequired) {
     verificationStatus = 'MANUALLY_VERIFIED';
   } else if (pct >= 75) {
@@ -321,7 +331,11 @@ export function resolveDeclarationDisplayState(fieldVal, editedVal) {
       ? 'Manually verified'
       : verificationStatus === 'NOT_DETECTED' && displayVal
         ? 'Low-confidence extraction — verify or enter manually'
-        : (fieldVal?.remarks || (displayVal ? 'Extracted from label' : 'Not detected in uploaded image'));
+        : invalidDeclaration
+          ? (fieldVal?.rejectionReason === 'expiry_before_manufacture'
+            ? 'Expiry precedes the manufacturing date — verify both dates.'
+            : 'Detected value has an invalid format or amount — check the original label.')
+          : (fieldVal?.remarks || (displayVal ? 'Extracted from label' : 'Not detected in uploaded image'));
 
   return {
     displayVal,

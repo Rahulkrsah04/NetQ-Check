@@ -34,6 +34,7 @@ import {
   isLegacyBrowserOcrDraft,
 } from '../services/inspection/scanSessionService';
 import { useAuth } from '../contexts/AuthContext';
+import { getUiPreferences } from '../services/preferences/uiPreferences';
 import toast from 'react-hot-toast';
 
 const PROCESS_STEPS = [
@@ -91,6 +92,7 @@ export default function ScanProduct() {
   const [isSubmittingCompliance, setIsSubmittingCompliance] = useState(false);
   const [complianceSubmitError, setComplianceSubmitError] = useState(null);
   const pendingSubmissionRef = useRef(null);
+  const submissionInFlightRef = useRef(false);
 
   const { processing, ocrResult, error, stage, startScan, reset } = useOCR();
   const { user, demoAuthEnabled } = useAuth();
@@ -198,6 +200,7 @@ export default function ScanProduct() {
 
   // Restore active scan session from sessionStorage on mount (BUG-01)
   useEffect(() => {
+    getUiPreferences(); // Normalize retired OCR preferences without changing alerts.
     const saved = loadActiveScanSession();
     if (saved && Array.isArray(saved.labelImages) && saved.labelImages.length > 0) {
       setLabelImages(saved.labelImages);
@@ -338,6 +341,9 @@ export default function ScanProduct() {
   };
 
   const handleClear = () => {
+    if (submissionInFlightRef.current) return;
+    pendingSubmissionRef.current = null;
+    setComplianceSubmitError(null);
     cancelActiveScan();
     revokeAllTrackedBlobUrls();
     releaseAllManagedImages();
@@ -362,7 +368,7 @@ export default function ScanProduct() {
   };
 
   const handleAnalyze = async (overrideImages = null) => {
-    if (isAnalyzing) return;
+    if (isAnalyzing || submissionInFlightRef.current) return;
     const imagesToProcess = (Array.isArray(overrideImages) && overrideImages.length > 0)
       ? overrideImages
       : labelImages;
@@ -377,6 +383,10 @@ export default function ScanProduct() {
       toast.error('Remove demo images before scanning real product labels.');
       return;
     }
+
+    // A new analysis is not a retry of a previous submission.
+    pendingSubmissionRef.current = null;
+    setComplianceSubmitError(null);
 
     // Abort any prior in-flight scan and claim a new monotonic scan ID
     cancelActiveScan();
@@ -600,11 +610,12 @@ export default function ScanProduct() {
   };
 
   const handleRunCompliance = async () => {
-    if (isSubmittingCompliance) return;
+    if (submissionInFlightRef.current) return;
     if (labelImages.some(image => image.isDemoPreset)) {
       toast.error('Demo presets are simulations. Upload real label photos to save an inspection.');
       return;
     }
+    submissionInFlightRef.current = true;
     setComplianceSubmitError(null);
     setIsSubmittingCompliance(true);
     setAnalysisProgress({ stepIndex: 7, stepName: PROCESS_STEPS[7] });
@@ -735,6 +746,12 @@ export default function ScanProduct() {
       pendingSubmissionRef.current = null;
       clearActiveScanSession();
 
+      if (saved.recoveredExisting) {
+        toast.success('Inspection was already saved. Opening its existing report.');
+        navigate(`/result/${saved.assessment.assessmentId}`);
+        return;
+      }
+
       const persistedImages = (saved.images || []).map((img, idx) => ({
         ...(labelImages[idx] || {}),
         imageId: img.imageId,
@@ -778,6 +795,7 @@ export default function ScanProduct() {
       setComplianceSubmitError(message);
       toast.error(message);
     } finally {
+      submissionInFlightRef.current = false;
       if (isMountedRef.current) {
         setIsSubmittingCompliance(false);
       }
@@ -1093,7 +1111,7 @@ export default function ScanProduct() {
                     ))}
                   </select>
                 </div>
-                <Button variant="secondary" size="sm" icon={Camera} onClick={handleClear}>
+                <Button variant="secondary" size="sm" icon={Camera} onClick={handleClear} disabled={isSubmittingCompliance}>
                   Scan New Commodity
                 </Button>
               </div>
@@ -1153,8 +1171,8 @@ export default function ScanProduct() {
                     : 'Not detected — enter manually';
 
                 return (
-                  <div key={key} className={`py-3 grid grid-cols-1 sm:grid-cols-5 gap-2 sm:gap-4 items-center ${isConflict ? 'bg-red-50 dark:bg-red-950/50 p-2 rounded' : ''}`}>
-                    <div className="sm:col-span-1">
+                  <div key={key} className={`py-3 grid grid-cols-1 lg:grid-cols-5 gap-2 lg:gap-4 items-center ${isConflict ? 'bg-red-50 dark:bg-red-950/50 p-2 rounded' : ''}`}>
+                    <div className="lg:col-span-1 min-w-0">
                       <span className="text-xs font-semibold text-[var(--text-secondary)] uppercase tracking-wider">{label}</span>
                       {sourceBadge && (
                         <div className="text-[10px] text-[var(--text-secondary)] font-medium">
@@ -1162,7 +1180,7 @@ export default function ScanProduct() {
                         </div>
                       )}
                     </div>
-                    <div className="sm:col-span-2">
+                    <div className="lg:col-span-2 min-w-0">
                       <input
                         type="text"
                         className={`form-input text-sm ${isConflict ? 'border-red-500 dark:border-red-600 bg-red-50 dark:bg-red-950/50 text-[var(--text-primary)] font-bold' : ''} ${!displayVal ? 'border-red-200 dark:border-red-800/60 bg-red-50 dark:bg-red-950/50 text-[var(--text-primary)]' : ''}`}
@@ -1203,14 +1221,14 @@ export default function ScanProduct() {
                         </div>
                       )}
                     </div>
-                    <div className="sm:col-span-1">
+                    <div className="lg:col-span-1 min-w-0">
                       {conf > 0 ? (
                         <ConfidenceBar confidence={conf} color={confidenceColor} />
                       ) : (
                         <span className="text-xs text-red-700 dark:text-red-300 font-semibold">NOT_DETECTED (0%)</span>
                       )}
                     </div>
-                    <div className="sm:col-span-1">
+                    <div className="lg:col-span-1 min-w-0">
                       {isConflict ? (
                         <span className="text-xs text-red-700 dark:text-red-300 font-bold flex items-center gap-1">
                           <AlertTriangle className="w-3 h-3" /> Conflict

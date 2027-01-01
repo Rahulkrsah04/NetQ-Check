@@ -14,7 +14,7 @@ A full-stack compliance inspection web application for screening packaged commod
 
 - **Multi-Image Upload & Live Camera Capture** — Supports Front, Back, and additional side/panel label images via drag-and-drop (`react-dropzone`) or live device camera (`LiveCameraScanner`), with client-side quality diagnostics (resolution, lighting, blur) and rotation controls.
 - **OpenCV Image Preprocessing & Orientation Recovery** — Server-side Python pipeline (`python-backend/image_processor.py`, `python-backend/ocr/orientation.py`) performs controlled aspect-preserving scaling, adaptive contrast normalization, and Tesseract OSD orientation recovery while preserving original bounding-box coordinate frames.
-- **Python Tesseract OCR, Noise Guard & Normalization** — Server-side OCR extraction (`pytesseract` + Tesseract `eng` + Pillow + OpenCV), multi-image declaration parsing (`python-backend/parser/`), clipped-fragment / noise rejection, OCR line-confidence propagation, and canonical unit/currency/date/contact normalization (`python-backend/normalization/`). The selected Browser Tesseract.js mode is also supported; academic sample simulations are disabled in production and cannot be saved as real inspections.
+- **Python Tesseract OCR, Noise Guard & Normalization** — Server-side OCR extraction (`pytesseract` + Tesseract `eng` + Pillow + OpenCV), multi-image declaration parsing (`python-backend/parser/`), clipped-fragment / noise rejection, OCR line-confidence propagation, and canonical unit/currency/date/contact normalization (`python-backend/normalization/`). Real product scans use the Python + OpenCV OCR pipeline exclusively; browser OCR is no longer selectable. Academic simulations cannot be saved as real inspections.
 - **Python Legal Metrology Compliance Engine (`PC_RULES_2011_V1`)** — Evaluates `REQ_01` through `REQ_10` in Python (`python-backend/compliance/`) with `PASS`, `FAIL`, `REVIEW`, and `NOT_APPLICABLE` outcomes, product-category applicability rules, and manual-review propagation.
 - **Inspector Review & Visual Evidence Mapping** — Inspectors can manually verify or correct uncertain or missing declarations; edits preserve `originalValue`, clear noise flags safely, re-run canonical normalization and compliance evaluation, and link declarations to persisted image regions (`/api/images/<image_id>`).
 - **SQLite Persistence & SHA-256 Local Image Storage** — Atomically stores users, products, scans, uploaded images (with SHA-256 checksums, allowed-extension validation, path-traversal checks, and rollback file cleanup), declarations, compliance assessments, reports, and audit logs (`python-backend/database/`, `python-backend/persistence_service.py`).
@@ -46,7 +46,7 @@ A full-stack compliance inspection web application for screening packaged commod
 | Reporting | Client-side PDF (jsPDF), authenticated server-generated DOCX and XLSX |
 | Containerization & Hosting | Single multi-stage Docker build (`Dockerfile`, `render.yaml`) |
 
-> **Architecture note:** NetQ Check uses **Python + Flask + SQLite** as its sole backend, authentication, compliance, and persistence layer. It does **not** use Firebase Auth, Firebase Firestore, a Node.js/Express backend server. Browser Tesseract.js is an optional OCR mode, not a separate persistence layer. Node.js is used only at build/development time for Vite bundling and JavaScript unit tests.
+> **Architecture note:** NetQ Check uses **Python + Flask + SQLite** as its sole backend, authentication, compliance, and persistence layer. It does **not** use Firebase Auth, Firebase Firestore, a Node.js/Express backend server. Browser OCR helpers remain for explicit demo/legacy tests only; real scans use Python, without silent fallback. Node.js is used only at build/development time for Vite bundling and JavaScript unit tests.
 
 ---
 
@@ -142,7 +142,7 @@ The repository provides a single multi-stage [Dockerfile](Dockerfile) that build
 | `TESSERACT_CMD` | Path to the `tesseract` binary (e.g. `/usr/bin/tesseract` in Docker) |
 | `NETQ_DB_PATH` | SQLite database file path (e.g. `/var/data/netq_check.sqlite3` on persistent disk) |
 | `NETQ_UPLOADS_DIR` | Directory for persisted label images (e.g. `/var/data/uploads/images`) |
-| `NETQ_AUTH_SECRET` | Optional external secret key for HMAC-SHA256 session tokens; otherwise generated beside the SQLite DB |
+| `NETQ_AUTH_SECRET` | Secret key for HMAC-SHA256 session tokens (auto-generated in `render.yaml`) |
 | `NETQ_ENABLE_DEMO_AUTH` | Set `"true"` to enable `/api/auth/demo-login` academic demo personas, `"false"` to disable |
 | `NETQ_DEMO_INSPECTOR_PASSWORD`, `NETQ_DEMO_SUPERVISOR_PASSWORD`, `NETQ_DEMO_ADMIN_PASSWORD` | Optional custom passwords for seeded demo user accounts (`auth_service.py`) |
 | `ALLOWED_ORIGINS` | Comma-separated CORS allowlist when frontend and backend use separate origins |
@@ -152,7 +152,8 @@ The repository provides a single multi-stage [Dockerfile](Dockerfile) that build
 
 - **Official Live Deployment:** [https://netq-check.onrender.com/](https://netq-check.onrender.com/) (GitHub Pages at `https://rahulkrsah04.github.io/NetQ-Check/` serves only a lightweight redirect notice forwarding to Render).
 - **Free Plan (`$0/month`):** Deploy directly from `Dockerfile` on branch `deploy/render-production` (`--workers 1 --threads 2`, `OMP_THREAD_LIMIT=1`). Free web services spin down after inactivity and use ephemeral local storage (SQLite DB and uploaded images reset on container sleep or redeploy).
-- **Free-only Blueprint:** `render.yaml` uses `plan: free`, no disk or paid database, and marks storage as ephemeral. Accounts, sessions, inspections, audit records and images can be lost on an idle shutdown, restart or deploy. The temporary storage notice is available in Settings. Export reports before leaving; use the live site for demonstration, not authoritative archival records. A long-term deployment requires separately configured durable storage. The free configuration keeps the generated signing secret beside the database so old sessions are invalidated when the instance data is lost.
+- **Data retention:** Export important PDF, DOCX or XLSX inspection reports before a Free-plan redeploy. These files preserve reports for reference, not a restorable database. Permanent accounts, inspection records and image storage require durable storage; the Free deployment does not provide it.
+- **Starter Plan (`render.yaml` Blueprint):** Configures a `1 GB` Render Persistent Disk mounted at `/var/data` (`NETQ_DB_PATH` and `NETQ_UPLOADS_DIR`) so inspection history and uploaded images persist across restarts and redeployments.
 
 ---
 
@@ -181,7 +182,7 @@ npm run build
 
 ```text
 Dockerfile                   Multi-stage Node (Vite build) + Python/Flask/Gunicorn/Tesseract image
-render.yaml                  Render Blueprint (free Docker web service; ephemeral storage)
+render.yaml                  Render Blueprint (Docker Web Service + /var/data Persistent Disk)
 .env.example                 Environment variable reference template
 .dockerignore                Excludes node_modules, dist, DB files, uploads, benchmarks, and Python tests
 python-backend/

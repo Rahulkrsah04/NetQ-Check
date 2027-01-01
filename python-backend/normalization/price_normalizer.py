@@ -15,6 +15,17 @@ DATE_LIKE_RE = re.compile(r"^\s*\d{1,2}[\/.\-]\d{2,4}(?:[\/.\-]\d{2,4})?\s*$")
 USP_UNIT_RE = re.compile(r"(?:per|\/)\s*(100\s*g|100\s*ml|kg|g|gm|ml|l|ltr|unit|pc)", re.IGNORECASE)
 
 
+def _invalid_price_token(text: str, match: re.Match) -> Optional[str]:
+    """Never silently remove a negative sign or accept a truncated numeric token."""
+    prefix = text[:match.start(1)]
+    suffix = text[match.end(1):]
+    if re.search(r"[-−]\s*$", prefix) or re.match(r"^\s*[-−]\s*(?:₹|rs\.?|inr|re\.?)", prefix, re.I):
+        return "negative_price"
+    if re.match(r"\d|[.,]\d", suffix):
+        return "malformed_price_amount"
+    return None
+
+
 def normalize_mrp(raw_value: Optional[str]) -> Dict[str, Any]:
     """
     Parse Indian currency formats (₹, Rs., INR, OCR decimal commas) into numeric INR value.
@@ -60,6 +71,11 @@ def normalize_mrp(raw_value: Optional[str]) -> Dict[str, Any]:
             "amount": None,
             "reason": "no_numeric_price",
         }
+
+    invalid_reason = _invalid_price_token(cleaned, m)
+    if invalid_reason:
+        return {"valid": False, "rawValue": text, "normalizedValue": None,
+                "canonicalUnit": None, "amount": None, "reason": invalid_reason}
 
     num_token = m.group(1)
     if is_non_price_identifier(num_token, text):
@@ -142,6 +158,11 @@ def normalize_unit_sale_price(raw_value: Optional[str]) -> Dict[str, Any]:
             "amount": None,
             "reason": "missing_usp_amount",
         }
+
+    invalid_reason = _invalid_price_token(cleaned, num_m)
+    if invalid_reason:
+        return {"valid": False, "rawValue": text, "normalizedValue": None,
+                "canonicalUnit": None, "amount": None, "reason": invalid_reason}
 
     amount = round(float(num_m.group(1).replace(",", "")), 2)
     if amount <= 0 or amount >= 100000:

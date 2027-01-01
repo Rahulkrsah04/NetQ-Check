@@ -141,6 +141,41 @@ await test('persistInspectionToSQLite sends multipart FormData and resolves back
   assert.equal(saved.images[0].url, 'http://127.0.0.1:5001/api/images/SCAN-1__IMG-01');
 });
 
+await test('A retried saved inspection recovers the exact existing report without another write', async () => {
+  const calls = [];
+  const mockFetch = async (url, opts) => {
+    calls.push(opts.method);
+    if (opts.method === 'POST') {
+      return { ok: false, status: 409, async json() {
+        return { code: 'DUPLICATE_INSPECTION', existingScanId: 'SCAN-RETRY', existingAssessmentId: 'ASM-RETRY' };
+      } };
+    }
+    assert.ok(url.endsWith('/api/inspections/ASM-RETRY'));
+    return { ok: true, status: 200, async json() {
+      return { scan: { scanId: 'SCAN-RETRY' }, assessment: { assessmentId: 'ASM-RETRY' }, images: [] };
+    } };
+  };
+  const result = await persistInspectionToSQLite({
+    scan: { scanId: 'SCAN-RETRY' }, assessment: { assessmentId: 'ASM-RETRY' }
+  }, { fetchImpl: mockFetch });
+  assert.equal(result.recoveredExisting, true);
+  assert.deepEqual(calls, ['POST', 'GET']);
+});
+
+await test('An unrelated duplicate ID is never recovered or redirected', async () => {
+  let calls = 0;
+  const mockFetch = async () => {
+    calls += 1;
+    return { ok: false, status: 409, async json() {
+      return { code: 'DUPLICATE_INSPECTION', existingScanId: 'SCAN-OTHER', existingAssessmentId: 'ASM-OTHER' };
+    } };
+  };
+  await assert.rejects(() => persistInspectionToSQLite({
+    scan: { scanId: 'SCAN-RETRY' }, assessment: { assessmentId: 'ASM-RETRY' }
+  }, { fetchImpl: mockFetch }), err => err.code === 'DUPLICATE_INSPECTION');
+  assert.equal(calls, 1);
+});
+
 await test('fetchInspectionsFromSQLite and fetchInspectionDetailFromSQLite map SQLite payloads', async () => {
   const mockFetch = async (url) => {
     if (url.includes('/api/inspections/ASM-1')) {
@@ -424,4 +459,4 @@ await test('Phase 3 IMPORTED category detection & JS parser handle batch, import
   assert.ok(parsed.manufacturer.value.includes('Pune-411001'));
 });
 
-console.log(`\nPhase 10G Tests Complete: ${passed}/12 passed.`);
+console.log(`\nPhase 10G Tests Complete: ${passed}/14 passed.`);

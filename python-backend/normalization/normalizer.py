@@ -5,6 +5,8 @@ Top-level Python Data Normalization & Validation contract (Phase 10D).
 from __future__ import annotations
 
 import re
+import calendar
+from datetime import date
 from typing import Any, Dict, Optional
 
 from parser.declaration_parser import ALL_DECLARATION_FIELDS
@@ -161,4 +163,17 @@ def normalize_extracted_data(extracted_data: Optional[Dict[str, Any]]) -> Dict[s
     for k in keys:
         if k in data or k in ALL_DECLARATION_FIELDS:
             normalized[k] = normalize_declaration_field(k, data.get(k))
+    # Only flag dates when their known precision proves the order impossible.
+    manufacture = normalized.get("manufactureDate", {}).get("parsedDetails") or {}
+    expiry = normalized.get("expiryDate", {}).get("parsedDetails") or {}
+    if (manufacture.get("valid") and expiry.get("valid")
+            and manufacture.get("year") and manufacture.get("month")
+            and expiry.get("year") and expiry.get("month")):
+        first_mfg = date(manufacture["year"], manufacture["month"], manufacture.get("day") or 1)
+        last_exp = date(expiry["year"], expiry["month"],
+                        expiry.get("day") or calendar.monthrange(expiry["year"], expiry["month"])[1])
+        if last_exp < first_mfg:
+            normalized["expiryDate"].update(status="NEEDS_REVIEW", manualVerificationRequired=True,
+                                rejectionReason="expiry_before_manufacture",
+                                remarks="Expiry precedes the manufacturing date — verify both dates on the label.")
     return normalized

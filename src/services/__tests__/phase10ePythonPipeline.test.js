@@ -218,6 +218,14 @@ await test('5. resolveDeclarationDisplayState separates DETECTED, NEEDS_REVIEW, 
   assert.equal(manual.verificationStatus, 'MANUALLY_VERIFIED');
   assert.equal(manual.confidenceColor, 'success');
 
+  const invalidPrice = { value: '₹-55', confidence: 0.95, parsedDetails: { valid: false, reason: 'negative_price' }, rejectionReason: 'negative_price' };
+  assert.equal(resolveDeclarationDisplayState(invalidPrice, null).verificationStatus, 'NEEDS_REVIEW');
+  assert.equal(resolveDeclarationDisplayState({ ...invalidPrice, confidence: .30 }, null).verificationStatus, 'NOT_DETECTED');
+  assert.equal(resolveDeclarationDisplayState(invalidPrice, { value: '₹55', confidence: 0.95, manualOverride: true }).verificationStatus, 'MANUALLY_VERIFIED');
+  const badExpiry = resolveDeclarationDisplayState({ value: '24-08-26', confidence: .95, rejectionReason: 'expiry_before_manufacture' }, null);
+  assert.equal(badExpiry.verificationStatus, 'NEEDS_REVIEW');
+  assert.equal(badExpiry.confidenceColor, 'warning');
+
   const conflict = resolveDeclarationDisplayState({ value: '₹55', confidence: 0.50, conflictDetected: true }, null);
   assert.equal(conflict.isConflict, true);
   assert.equal(conflict.confidenceColor, 'error');
